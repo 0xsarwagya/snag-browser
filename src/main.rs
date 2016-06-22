@@ -1,3 +1,4 @@
+mod dom;
 mod url;
 
 fn main() {
