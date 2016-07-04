@@ -1,7 +1,29 @@
 mod dom;
 mod html;
+mod net;
 mod url;
 
+use std::env;
+use std::process;
+
 fn main() {
-    println!("snag 0.1.0");
+    let address = env::args().nth(1).unwrap_or("http://example.com/".to_string());
+    let url = match url::Url::parse(&address) {
+        Ok(url) => url,
+        Err(error) => {
+            println!("snag: {}", error);
+            process::exit(2);
+        }
+    };
+    match net::fetch(&url) {
+        Ok(response) => {
+            let document = html::parse(&response.text());
+            println!("{} {}", response.status, response.url);
+            println!("{}", document.text_content());
+        }
+        Err(error) => {
+            println!("snag: {}", error);
+            process::exit(1);
+        }
+    }
 }
