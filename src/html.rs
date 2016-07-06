@@ -81,7 +81,8 @@ impl<'a> Tokenizer<'a> {
                 self.position += 1;
                 return Some(self.consume_start_tag());
             } else {
-                let end = rest[1..].find('<').map(|index| index + 1).unwrap_or(rest.len());
+                let first = rest.chars().next().map_or(1, |c| c.len_utf8());
+                let end = rest[first..].find('<').map(|index| index + first).unwrap_or(rest.len());
                 self.position += end;
                 return Some(Token::Text(decode_entities(&rest[..end])));
             }
