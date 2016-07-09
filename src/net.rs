@@ -3,6 +3,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use security_framework::secure_transport::ClientBuilder;
+
 use url::Url;
 
 const MAX_REDIRECTS: usize = 8;
@@ -52,6 +54,12 @@ fn connect(url: &Url) -> io::Result<Box<Stream>> {
     try!(tcp.set_read_timeout(Some(Duration::from_secs(TIMEOUT_SECONDS))));
     match &url.scheme[..] {
         "http" => Ok(Box::new(tcp)),
+        "https" => {
+            let tls = try!(ClientBuilder::new()
+                .handshake(&url.host, tcp)
+                .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("tls: {:?}", e))));
+            Ok(Box::new(tls))
+        }
         scheme => Err(io::Error::new(io::ErrorKind::Other, format!("{} is not supported", scheme))),
     }
 }

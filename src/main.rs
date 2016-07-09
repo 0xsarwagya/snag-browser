@@ -1,3 +1,5 @@
+extern crate security_framework;
+
 mod dom;
 mod html;
 mod net;

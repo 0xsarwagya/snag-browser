@@ -4,3 +4,6 @@ version = "0.1.0"
 authors = ["0xsarwagya"]
 description = "A small web browser written from scratch"
 license = "MIT"
+
+[dependencies]
+security-framework = "0.1.4"
