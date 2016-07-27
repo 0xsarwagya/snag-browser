@@ -1,0 +1,38 @@
+html, body, div, p, ul, ol, li, dl, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote,
+header, footer, nav, main, section, article, aside, figure, figcaption, form, fieldset,
+address, table, tr, hr, center, details, summary, menu, legend, caption {
+    display: block;
+}
+
+head, script, style, title, meta, link, noscript, template, svg, iframe, select, datalist,
+object, canvas, video, audio, base {
+    display: none;
+}
+
+li { display: list-item; }
+body { margin: 8px; color: black; background: white; line-height: 1.25; }
+p, dl, ul, ol, pre, blockquote, figure { margin: 1em 0; }
+ul, ol { padding-left: 40px; }
+ol { list-style-type: decimal; }
+dd { margin-left: 40px; }
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+
+h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold; }
+h2 { font-size: 1.5em; margin: 0.83em 0; font-weight: bold; }
+h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold; }
+h4 { margin: 1.33em 0; font-weight: bold; }
+h5 { font-size: 0.83em; margin: 1.67em 0; font-weight: bold; }
+h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; }
+
+b, strong, th, dt, legend, summary { font-weight: bold; }
+i, em, cite, var, dfn, address { font-style: italic; }
+pre, code, kbd, samp, tt { font-family: monospace; }
+pre { white-space: pre; }
+small { font-size: smaller; }
+big { font-size: larger; }
+u, ins { text-decoration: underline; }
+center, th, caption { text-align: center; }
+a:link { color: #0000ee; text-decoration: underline; }
+mark { background: yellow; }
+hr { margin: 0.5em 0; border: 1px solid gray; }
+td, th { padding: 1px 4px; }
