@@ -2,6 +2,7 @@ extern crate security_framework;
 
 mod css;
 mod dom;
+mod font;
 mod html;
 mod net;
 mod style;
