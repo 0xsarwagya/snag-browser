@@ -5,6 +5,7 @@ mod dom;
 mod font;
 mod html;
 mod net;
+mod paint;
 mod style;
 mod url;
 
