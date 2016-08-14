@@ -1,0 +1,411 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use css::Color;
+use dom::NodeKind;
+use font::{Fonts, FontSpec};
+use paint::Command;
+use style::{Align, ComputedStyle, Display, Size, StyledNode};
+
+const MARKER_GAP: f32 = 6.0;
+
+pub struct LinkArea {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub href: String,
+}
+
+pub struct Page {
+    pub commands: Vec<Command>,
+    pub links: Vec<LinkArea>,
+    pub height: f32,
+    pub background: Color,
+}
+
+impl Page {
+    pub fn link_at(&self, x: f32, y: f32) -> Option<&str> {
+        self.links
+            .iter()
+            .find(|area| x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height)
+            .map(|area| &area.href[..])
+    }
+}
+
+pub fn layout(root: &StyledNode, fonts: &Fonts, viewport_width: f32) -> Page {
+    let mut engine = Engine {
+        fonts: fonts,
+        widths: RefCell::new(HashMap::new()),
+        commands: Vec::new(),
+        links: Vec::new(),
+    };
+    let height = engine.block(root, 0.0, 0.0, viewport_width, 0);
+    Page {
+        commands: engine.commands,
+        links: engine.links,
+        height: height,
+        background: page_background(root),
+    }
+}
+
+fn page_background(root: &StyledNode) -> Color {
+    let body = root.children.iter().find(|child| element_tag(child) == Some("body"));
+    let candidates = [Some(root.style.background), body.map(|body| body.style.background)];
+    candidates.iter()
+        .filter_map(|color| *color)
+        .find(|color| !is_transparent(*color))
+        .unwrap_or(Color::rgb(255, 255, 255))
+}
+
+fn is_transparent(color: Color) -> bool {
+    color.a == 0
+}
+
+fn element_tag<'a>(node: &'a StyledNode) -> Option<&'a str> {
+    match node.node.kind {
+        NodeKind::Element(ref element) => Some(&element.tag[..]),
+        NodeKind::Text(_) => None,
+    }
+}
+
+fn is_block_level(node: &StyledNode) -> bool {
+    match node.style.display {
+        Display::Block | Display::ListItem => true,
+        Display::None => false,
+        Display::Inline => node.children.iter().any(is_block_level),
+    }
+}
+
+enum Item<'a> {
+    Word(String, &'a ComputedStyle),
+    Space(&'a ComputedStyle),
+    Break,
+}
+
+struct Fragment<'a> {
+    text: String,
+    width: f32,
+    style: &'a ComputedStyle,
+}
+
+struct Engine<'f> {
+    fonts: &'f Fonts,
+    widths: RefCell<HashMap<(String, FontSpec), f32>>,
+    commands: Vec<Command>,
+    links: Vec<LinkArea>,
+}
+
+impl<'f> Engine<'f> {
+    fn block(&mut self, node: &StyledNode, x: f32, y: f32, containing_width: f32, list_index: usize) -> f32 {
+        let style = &node.style;
+        let resolve = |size: Size| style.resolve(size, containing_width);
+        let border_left = resolve(style.border.left);
+        let border_right = resolve(style.border.right);
+        let border_top = resolve(style.border.top);
+        let border_bottom = resolve(style.border.bottom);
+        let padding_left = resolve(style.padding.left);
+        let padding_right = resolve(style.padding.right);
+        let padding_top = resolve(style.padding.top);
+        let padding_bottom = resolve(style.padding.bottom);
+        let mut margin_left = resolve(style.margin.left);
+        let margin_right = resolve(style.margin.right);
+        let margin_top = resolve(style.margin.top);
+        let margin_bottom = resolve(style.margin.bottom);
+        let chrome = border_left + border_right + padding_left + padding_right;
+
+        let mut width = match style.width {
+            Size::Auto => containing_width - margin_left - margin_right - chrome,
+            size => resolve(size),
+        };
+        if style.max_width != Size::Auto {
+            width = width.min(resolve(style.max_width));
+        }
+        width = width.max(0.0);
+        let centered = style.margin.left == Size::Auto && style.margin.right == Size::Auto;
+        if centered {
+            margin_left = ((containing_width - width - chrome) / 2.0).max(0.0);
+        }
+
+        let box_x = x + margin_left;
+        let box_y = y + margin_top;
+        let content_x = box_x + border_left + padding_left;
+        let content_y = box_y + border_top + padding_top;
+        let background_index = self.commands.len();
+
+        let content_height = self.children(node, content_x, content_y, width);
+        if style.display == Display::ListItem && style.list_marker {
+            self.marker(style, content_x, content_y, list_index);
+        }
+
+        let box_width = width + chrome;
+        let box_height = content_height + padding_top + padding_bottom + border_top + border_bottom;
+        let mut decorations = Vec::new();
+        if !is_transparent(style.background) {
+            decorations.push(rect(box_x, box_y, box_width, box_height, style.background));
+        }
+        let color = style.border_color;
+        decorations.push(rect(box_x, box_y, box_width, border_top, color));
+        decorations.push(rect(box_x, box_y + box_height - border_bottom, box_width, border_bottom, color));
+        decorations.push(rect(box_x, box_y, border_left, box_height, color));
+        decorations.push(rect(box_x + box_width - border_right, box_y, border_right, box_height, color));
+        for (offset, decoration) in decorations.into_iter().filter(has_area).enumerate() {
+            self.commands.insert(background_index + offset, decoration);
+        }
+        margin_top + box_height + margin_bottom
+    }
+
+    fn children(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) -> f32 {
+        let mut cursor = y;
+        let mut inline_items = Vec::new();
+        let mut list_index = 0;
+        for child in &node.children {
+            if child.style.display == Display::None {
+                continue;
+            }
+            if is_block_level(child) {
+                cursor += self.inline(&inline_items, x, cursor, width, node.style.text_align);
+                inline_items.clear();
+                if child.style.display == Display::ListItem {
+                    list_index += 1;
+                }
+                cursor += self.block(child, x, cursor, width, list_index);
+            } else {
+                collect_inline(child, &mut inline_items);
+            }
+        }
+        cursor += self.inline(&inline_items, x, cursor, width, node.style.text_align);
+        cursor - y
+    }
+
+    fn marker(&mut self, style: &ComputedStyle, content_x: f32, content_y: f32, list_index: usize) {
+        let font = font_spec(style);
+        let text = if style.ordered_list {
+            format!("{}.", list_index)
+        } else {
+            "\u{2022}".to_string()
+        };
+        let width = self.measure(&text, font);
+        let metrics = self.fonts.metrics(font);
+        let line_height = style.font_size * style.line_height;
+        let baseline = content_y + (line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent;
+        self.commands.push(Command::Text {
+            x: content_x - width - MARKER_GAP,
+            baseline: baseline,
+            text: text,
+            font: font,
+            color: style.color,
+        });
+    }
+
+    fn inline(&mut self, items: &[Item], x: f32, y: f32, width: f32, align: Align) -> f32 {
+        let mut lines: Vec<Vec<Fragment>> = Vec::new();
+        let mut line: Vec<Fragment> = Vec::new();
+        let mut line_width = 0.0;
+        let mut pending_space: Option<&ComputedStyle> = None;
+        for item in items {
+            match *item {
+                Item::Break => {
+                    lines.push(line);
+                    line = Vec::new();
+                    line_width = 0.0;
+                    pending_space = None;
+                }
+                Item::Space(style) => {
+                    if !line.is_empty() || style.preformatted {
+                        pending_space = Some(style);
+                    }
+                }
+                Item::Word(ref text, style) => {
+                    let font = font_spec(style);
+                    let word_width = self.measure(text, font);
+                    let space_width = pending_space.map_or(0.0, |space| self.measure(" ", font_spec(space)));
+                    let wraps = !style.preformatted && !line.is_empty() &&
+                                line_width + space_width + word_width > width;
+                    if wraps {
+                        lines.push(line);
+                        line = Vec::new();
+                        line_width = 0.0;
+                    } else if let Some(space_style) = pending_space {
+                        line.push(Fragment {
+                            text: " ".to_string(),
+                            width: space_width,
+                            style: space_style,
+                        });
+                        line_width += space_width;
+                    }
+                    pending_space = None;
+                    line.push(Fragment {
+                        text: text.clone(),
+                        width: word_width,
+                        style: style,
+                    });
+                    line_width += word_width;
+                }
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        let mut cursor = y;
+        for line in lines {
+            cursor += self.line(merge(line), x, cursor, width, align);
+        }
+        cursor - y
+    }
+
+    fn line(&mut self, fragments: Vec<Fragment>, x: f32, y: f32, width: f32, align: Align) -> f32 {
+        if fragments.is_empty() {
+            return 0.0;
+        }
+        let mut ascent: f32 = 0.0;
+        let mut descent: f32 = 0.0;
+        let mut height: f32 = 0.0;
+        for fragment in &fragments {
+            let metrics = self.fonts.metrics(font_spec(fragment.style));
+            ascent = ascent.max(metrics.ascent);
+            descent = descent.max(metrics.descent);
+            height = height.max(fragment.style.font_size * fragment.style.line_height);
+        }
+        height = height.max(ascent + descent);
+        let baseline = y + (height - ascent - descent) / 2.0 + ascent;
+        let used = fragments.iter().fold(0.0, |total, fragment| total + fragment.width);
+        let mut cursor = x + match align {
+            Align::Left => 0.0,
+            Align::Center => ((width - used) / 2.0).max(0.0),
+            Align::Right => (width - used).max(0.0),
+        };
+        for fragment in fragments {
+            let style = fragment.style;
+            if !is_transparent(style.background) {
+                self.commands.push(rect(cursor, y, fragment.width, height, style.background));
+            }
+            if style.underline {
+                self.commands.push(rect(cursor, baseline + 2.0, fragment.width, 1.0, style.color));
+            }
+            if let Some(ref href) = style.link {
+                self.links.push(LinkArea {
+                    x: cursor,
+                    y: y,
+                    width: fragment.width,
+                    height: height,
+                    href: href.clone(),
+                });
+            }
+            self.commands.push(Command::Text {
+                x: cursor,
+                baseline: baseline,
+                text: fragment.text,
+                font: font_spec(style),
+                color: style.color,
+            });
+            cursor += fragment.width;
+        }
+        height
+    }
+
+    fn measure(&self, text: &str, font: FontSpec) -> f32 {
+        let key = (text.to_string(), font);
+        if let Some(width) = self.widths.borrow().get(&key) {
+            return *width;
+        }
+        let width = self.fonts.measure(text, font);
+        self.widths.borrow_mut().insert(key, width);
+        width
+    }
+}
+
+fn merge(fragments: Vec<Fragment>) -> Vec<Fragment> {
+    let mut merged: Vec<Fragment> = Vec::new();
+    for fragment in fragments {
+        let same_style = merged.last().map_or(false, |last| same_run(last.style, fragment.style));
+        if same_style {
+            let last = merged.last_mut().unwrap();
+            last.text.push_str(&fragment.text);
+            last.width += fragment.width;
+        } else {
+            merged.push(fragment);
+        }
+    }
+    merged
+}
+
+fn same_run(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    font_spec(a) == font_spec(b) && a.color == b.color && a.underline == b.underline &&
+    a.background == b.background && a.link == b.link
+}
+
+fn collect_inline<'a>(node: &'a StyledNode, items: &mut Vec<Item<'a>>) {
+    match node.node.kind {
+        NodeKind::Text(ref text) => collect_text(text, &node.style, items),
+        NodeKind::Element(ref element) => {
+            match &element.tag[..] {
+                "br" => items.push(Item::Break),
+                "img" => {
+                    if let Some(alt) = element.attributes.get("alt") {
+                        if !alt.trim().is_empty() {
+                            items.push(Item::Word(format!("[{}]", alt.trim()), &node.style));
+                        }
+                    }
+                }
+                _ => {
+                    for child in &node.children {
+                        if child.style.display != Display::None {
+                            collect_inline(child, items);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_text<'a>(text: &str, style: &'a ComputedStyle, items: &mut Vec<Item<'a>>) {
+    if style.preformatted {
+        for (index, line) in text.split('\n').enumerate() {
+            if index > 0 {
+                items.push(Item::Break);
+            }
+            for (position, word) in line.split(' ').enumerate() {
+                if position > 0 {
+                    items.push(Item::Space(style));
+                }
+                if !word.is_empty() {
+                    items.push(Item::Word(word.replace('\t', "    "), style));
+                }
+            }
+        }
+        return;
+    }
+    if text.starts_with(|c: char| c.is_whitespace()) {
+        items.push(Item::Space(style));
+    }
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        items.push(Item::Word(word.to_string(), style));
+        if words.peek().is_some() || text.ends_with(|c: char| c.is_whitespace()) {
+            items.push(Item::Space(style));
+        }
+    }
+}
+
+fn font_spec(style: &ComputedStyle) -> FontSpec {
+    FontSpec::new(style.font_size, style.bold, style.italic, style.monospace)
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32, color: Color) -> Command {
+    Command::Rect {
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        color: color,
+    }
+}
+
+fn has_area(command: &Command) -> bool {
+    match *command {
+        Command::Rect { width, height, .. } => width > 0.0 && height > 0.0,
+        Command::Text { .. } => true,
+    }
+}
