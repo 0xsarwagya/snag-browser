@@ -1,5 +1,6 @@
 extern crate security_framework;
 
+mod browser;
 mod css;
 mod dom;
 mod font;
@@ -13,24 +14,25 @@ mod url;
 use std::env;
 use std::process;
 
+const DEFAULT_PAGE: &'static str = "http://example.com/";
+
 fn main() {
-    let address = env::args().nth(1).unwrap_or("http://example.com/".to_string());
-    let url = match url::Url::parse(&address) {
-        Ok(url) => url,
-        Err(error) => {
-            println!("snag: {}", error);
-            process::exit(2);
+    let mut args = env::args().skip(1);
+    let mut address = DEFAULT_PAGE.to_string();
+    let mut screenshot = None;
+    while let Some(arg) = args.next() {
+        if arg == "--screenshot" {
+            screenshot = args.next();
+        } else {
+            address = arg;
         }
+    }
+    let result = match screenshot {
+        Some(path) => browser::screenshot(&address, &path),
+        None => Err("usage: snag --screenshot <file.ppm> <url>".to_string()),
     };
-    match net::fetch(&url) {
-        Ok(response) => {
-            let document = html::parse(&response.text());
-            println!("{} {}", response.status, response.url);
-            println!("{}", document.text_content());
-        }
-        Err(error) => {
-            println!("snag: {}", error);
-            process::exit(1);
-        }
+    if let Err(error) = result {
+        println!("snag: {}", error);
+        process::exit(1);
     }
 }
