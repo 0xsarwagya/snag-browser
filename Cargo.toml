@@ -6,4 +6,5 @@ description = "A small web browser written from scratch"
 license = "MIT"
 
 [dependencies]
+minifb = "0.7.1"
 security-framework = "0.1.4"

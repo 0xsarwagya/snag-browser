@@ -1,3 +1,4 @@
+extern crate minifb;
 extern crate security_framework;
 
 mod browser;
@@ -14,6 +15,8 @@ mod url;
 use std::env;
 use std::process;
 
+use browser::Browser;
+
 const DEFAULT_PAGE: &'static str = "http://example.com/";
 
 fn main() {
@@ -29,7 +32,7 @@ fn main() {
     }
     let result = match screenshot {
         Some(path) => browser::screenshot(&address, &path),
-        None => Err("usage: snag --screenshot <file.ppm> <url>".to_string()),
+        None => Browser::run(&address),
     };
     if let Err(error) = result {
         println!("snag: {}", error);

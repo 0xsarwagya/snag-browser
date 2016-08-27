@@ -1,19 +1,30 @@
+use std::cell::RefCell;
 use std::cmp::{max, min};
 use std::fs::File;
 use std::io::Write;
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
 
-use css::{self, Stylesheet};
+use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+
+use css::{self, Color, Stylesheet};
 use dom::{Node, NodeKind};
-use font::Fonts;
+use font::{Fonts, FontSpec};
 use html;
 use layout::{self, Page};
 use net;
-use paint::Canvas;
+use paint::{Canvas, Command};
 use style::Styler;
 use url::Url;
 
 const WIDTH: usize = 1024;
 const HEIGHT: usize = 768;
+const TOOLBAR_HEIGHT: f32 = 40.0;
+const STATUS_HEIGHT: f32 = 22.0;
+const LINE_SCROLL: f32 = 40.0;
+const WHEEL_SCROLL: f32 = 12.0;
+const FRAME: u64 = 16;
 
 pub struct Tab {
     pub url: Url,
@@ -44,6 +55,11 @@ impl Tab {
             page: page,
         })
     }
+
+    pub fn relayout(&mut self, fonts: &Fonts, width: f32) {
+        let styled = self.styler.style(&self.document);
+        self.page = layout::layout(&styled, fonts, width);
+    }
 }
 
 fn stylesheets(document: &Node, base: &Url) -> Vec<Stylesheet> {
@@ -73,6 +89,275 @@ fn collect_stylesheets(node: &Node, base: &Url, sheets: &mut Vec<Stylesheet>) {
     }
     for child in &node.children {
         collect_stylesheets(child, base, sheets);
+    }
+}
+
+struct TypedChars {
+    chars: Rc<RefCell<Vec<char>>>,
+}
+
+impl InputCallback for TypedChars {
+    fn add_char(&mut self, code: u32) {
+        if let Some(c) = ::std::char::from_u32(code) {
+            self.chars.borrow_mut().push(c);
+        }
+    }
+}
+
+pub struct Browser {
+    window: Window,
+    canvas: Canvas,
+    fonts: Fonts,
+    tab: Option<Tab>,
+    history: Vec<Url>,
+    scroll_y: f32,
+    address: String,
+    editing: bool,
+    message: String,
+    hovered: Option<String>,
+    typed: Rc<RefCell<Vec<char>>>,
+    mouse_was_down: bool,
+}
+
+impl Browser {
+    pub fn run(address: &str) -> Result<(), String> {
+        let mut options = WindowOptions::default();
+        options.resize = true;
+        let mut window = try!(Window::new("snag", WIDTH, HEIGHT, options).map_err(|e| format!("{:?}", e)));
+        let typed = Rc::new(RefCell::new(Vec::new()));
+        window.set_input_callback(Box::new(TypedChars { chars: typed.clone() }));
+        let mut browser = Browser {
+            window: window,
+            canvas: Canvas::new(WIDTH, HEIGHT),
+            fonts: Fonts::new(),
+            tab: None,
+            history: Vec::new(),
+            scroll_y: 0.0,
+            address: address.to_string(),
+            editing: false,
+            message: String::new(),
+            hovered: None,
+            typed: typed,
+            mouse_was_down: false,
+        };
+        browser.open(address);
+        while browser.window.is_open() && !browser.window.is_key_down(Key::Escape) {
+            browser.handle_resize();
+            browser.handle_keys();
+            browser.handle_mouse();
+            browser.render();
+            thread::sleep(Duration::from_millis(FRAME));
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, address: &str) {
+        match Url::parse(address) {
+            Ok(url) => self.navigate(url),
+            Err(error) => self.message = error,
+        }
+    }
+
+    fn navigate(&mut self, url: Url) {
+        if let Some(ref tab) = self.tab {
+            self.history.push(tab.url.clone());
+        }
+        self.load(url);
+    }
+
+    fn load(&mut self, url: Url) {
+        self.address = url.to_string();
+        self.message = format!("Loading {}\u{2026}", url);
+        self.render();
+        match Tab::load(&url, &self.fonts, self.canvas.width as f32) {
+            Ok(tab) => {
+                self.address = tab.url.to_string();
+                self.message.clear();
+                self.scroll_y = 0.0;
+                self.tab = Some(tab);
+            }
+            Err(error) => self.message = error,
+        }
+    }
+
+    fn back(&mut self) {
+        if let Some(url) = self.history.pop() {
+            self.load(url);
+        }
+    }
+
+    fn handle_resize(&mut self) {
+        let (width, height) = self.window.get_size();
+        if width == 0 || height == 0 || (width == self.canvas.width && height == self.canvas.height) {
+            return;
+        }
+        self.canvas = Canvas::new(width, height);
+        if let Some(ref mut tab) = self.tab {
+            tab.relayout(&self.fonts, width as f32);
+        }
+    }
+
+    fn handle_keys(&mut self) {
+        let typed: Vec<char> = ::std::mem::replace(&mut *self.typed.borrow_mut(), Vec::new());
+        let command = self.window.is_key_down(Key::LeftSuper) || self.window.is_key_down(Key::RightSuper) ||
+                      self.window.is_key_down(Key::LeftCtrl);
+        if command && self.window.is_key_pressed(Key::L, KeyRepeat::No) {
+            self.editing = true;
+            self.address.clear();
+            return;
+        }
+        if self.editing {
+            self.edit_address(&typed);
+            return;
+        }
+        let pressed = self.window.get_keys_pressed(KeyRepeat::Yes).unwrap_or(Vec::new());
+        let viewport = self.viewport_height();
+        for key in pressed {
+            match key {
+                Key::Down => self.scroll_by(LINE_SCROLL),
+                Key::Up => self.scroll_by(-LINE_SCROLL),
+                Key::PageDown | Key::Space => self.scroll_by(viewport - LINE_SCROLL),
+                Key::PageUp => self.scroll_by(LINE_SCROLL - viewport),
+                Key::Home => self.scroll_y = 0.0,
+                Key::End => self.scroll_by(::std::f32::MAX),
+                Key::Backspace => self.back(),
+                Key::Left if command => self.back(),
+                Key::R if command => self.reload(),
+                _ => {}
+            }
+        }
+    }
+
+    fn edit_address(&mut self, typed: &[char]) {
+        for &c in typed {
+            if !c.is_control() {
+                self.address.push(c);
+            }
+        }
+        if self.window.is_key_pressed(Key::Backspace, KeyRepeat::Yes) {
+            self.address.pop();
+        }
+        if self.window.is_key_pressed(Key::Enter, KeyRepeat::No) {
+            self.editing = false;
+            let address = self.address.clone();
+            self.open(&address);
+        }
+    }
+
+    fn reload(&mut self) {
+        let url = self.tab.as_ref().map(|tab| tab.url.clone());
+        if let Some(url) = url {
+            self.load(url);
+        }
+    }
+
+    fn handle_mouse(&mut self) {
+        if let Some((_, dy)) = self.window.get_scroll_wheel() {
+            self.scroll_by(-dy * WHEEL_SCROLL);
+        }
+        let position = self.window.get_mouse_pos(MouseMode::Discard);
+        let down = self.window.get_mouse_down(MouseButton::Left);
+        let clicked = down && !self.mouse_was_down;
+        self.mouse_was_down = down;
+        let (x, y) = match position {
+            Some(position) => position,
+            None => return,
+        };
+        let target = self.link_at(x, y);
+        self.hovered = target.clone();
+        if !clicked {
+            return;
+        }
+        if y < TOOLBAR_HEIGHT {
+            self.editing = true;
+            return;
+        }
+        self.editing = false;
+        let destination = match (target, self.tab.as_ref()) {
+            (Some(href), Some(tab)) => tab.url.join(&href),
+            _ => return,
+        };
+        match destination {
+            Ok(url) => self.navigate(url),
+            Err(error) => self.message = error,
+        }
+    }
+
+    fn link_at(&self, x: f32, y: f32) -> Option<String> {
+        let tab = match self.tab {
+            Some(ref tab) => tab,
+            None => return None,
+        };
+        if y < TOOLBAR_HEIGHT || y > self.canvas.height as f32 - STATUS_HEIGHT {
+            return None;
+        }
+        tab.page.link_at(x, y - TOOLBAR_HEIGHT + self.scroll_y).map(|href| href.to_string())
+    }
+
+    fn viewport_height(&self) -> f32 {
+        self.canvas.height as f32 - TOOLBAR_HEIGHT - STATUS_HEIGHT
+    }
+
+    fn scroll_by(&mut self, delta: f32) {
+        let page_height = self.tab.as_ref().map_or(0.0, |tab| tab.page.height);
+        let max_scroll = (page_height - self.viewport_height()).max(0.0);
+        self.scroll_y = (self.scroll_y + delta).max(0.0).min(max_scroll);
+    }
+
+    fn render(&mut self) {
+        let background = self.tab.as_ref().map_or(Color::rgb(255, 255, 255), |tab| tab.page.background);
+        self.canvas.clear(background);
+        if let Some(ref tab) = self.tab {
+            self.canvas.paint(&tab.page.commands, &self.fonts, self.scroll_y, TOOLBAR_HEIGHT);
+        }
+        let chrome = self.chrome();
+        self.canvas.paint(&chrome, &self.fonts, 0.0, 0.0);
+        self.window.update_with_buffer(&self.canvas.pixels);
+    }
+
+    fn chrome(&self) -> Vec<Command> {
+        let width = self.canvas.width as f32;
+        let height = self.canvas.height as f32;
+        let ui_font = FontSpec::new(13.0, false, false, false);
+        let field_color = if self.editing { Color::rgb(255, 255, 240) } else { Color::rgb(255, 255, 255) };
+        let mut address = self.address.clone();
+        if self.editing {
+            address.push('|');
+        }
+        let mut commands = vec![
+            fill(0.0, 0.0, width, TOOLBAR_HEIGHT, Color::rgb(228, 228, 232)),
+            fill(0.0, TOOLBAR_HEIGHT - 1.0, width, 1.0, Color::rgb(180, 180, 186)),
+            fill(10.0, 7.0, width - 20.0, TOOLBAR_HEIGHT - 14.0, Color::rgb(170, 170, 176)),
+            fill(11.0, 8.0, width - 22.0, TOOLBAR_HEIGHT - 16.0, field_color),
+            text(20.0, 25.0, address, ui_font, Color::rgb(30, 30, 30)),
+        ];
+        let status = if self.message.is_empty() { self.hovered.clone() } else { Some(self.message.clone()) };
+        if let Some(status) = status {
+            commands.push(fill(0.0, height - STATUS_HEIGHT, width, STATUS_HEIGHT, Color::rgb(238, 238, 240)));
+            commands.push(fill(0.0, height - STATUS_HEIGHT, width, 1.0, Color::rgb(190, 190, 196)));
+            commands.push(text(8.0, height - 7.0, status, ui_font, Color::rgb(60, 60, 60)));
+        }
+        commands
+    }
+}
+
+fn fill(x: f32, y: f32, width: f32, height: f32, color: Color) -> Command {
+    Command::Rect {
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        color: color,
+    }
+}
+
+fn text(x: f32, baseline: f32, content: String, font: FontSpec, color: Color) -> Command {
+    Command::Text {
+        x: x,
+        baseline: baseline,
+        text: content,
+        font: font,
+        color: color,
     }
 }
 
