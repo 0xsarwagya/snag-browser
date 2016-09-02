@@ -32,6 +32,7 @@ small { font-size: smaller; }
 big { font-size: larger; }
 u, ins { text-decoration: underline; }
 center, th, caption { text-align: center; }
+table { text-align: left; }
 a:link { color: #0000ee; text-decoration: underline; }
 mark { background: yellow; }
 hr { margin: 0.5em 0; border: 1px solid gray; }
