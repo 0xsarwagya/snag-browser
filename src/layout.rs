@@ -39,6 +39,7 @@ pub fn layout(root: &StyledNode, fonts: &Fonts, viewport_width: f32) -> Page {
         widths: RefCell::new(HashMap::new()),
         commands: Vec::new(),
         links: Vec::new(),
+        first_baseline: None,
     };
     let height = engine.block(root, 0.0, 0.0, viewport_width, 0);
     Page {
@@ -94,6 +95,7 @@ struct Engine<'f> {
     widths: RefCell<HashMap<(String, FontSpec), f32>>,
     commands: Vec<Command>,
     links: Vec<LinkArea>,
+    first_baseline: Option<f32>,
 }
 
 impl<'f> Engine<'f> {
@@ -133,10 +135,13 @@ impl<'f> Engine<'f> {
         let content_y = box_y + border_top + padding_top;
         let background_index = self.commands.len();
 
+        let outer_baseline = self.first_baseline.take();
         let content_height = self.children(node, content_x, content_y, width);
         if style.display == Display::ListItem && style.list_marker {
-            self.marker(style, content_x, content_y, list_index);
+            let baseline = self.first_baseline;
+            self.marker(style, content_x, content_y, baseline, list_index);
         }
+        self.first_baseline = outer_baseline.or(self.first_baseline);
 
         let box_width = width + chrome;
         let box_height = content_height + padding_top + padding_bottom + border_top + border_bottom;
@@ -178,7 +183,12 @@ impl<'f> Engine<'f> {
         cursor - y
     }
 
-    fn marker(&mut self, style: &ComputedStyle, content_x: f32, content_y: f32, list_index: usize) {
+    fn marker(&mut self,
+              style: &ComputedStyle,
+              content_x: f32,
+              content_y: f32,
+              first_baseline: Option<f32>,
+              list_index: usize) {
         let font = font_spec(style);
         let text = if style.ordered_list {
             format!("{}.", list_index)
@@ -188,7 +198,8 @@ impl<'f> Engine<'f> {
         let width = self.measure(&text, font);
         let metrics = self.fonts.metrics(font);
         let line_height = style.font_size * style.line_height;
-        let baseline = content_y + (line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent;
+        let centered = content_y + (line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent;
+        let baseline = first_baseline.unwrap_or(centered);
         self.commands.push(Command::Text {
             x: content_x - width - MARKER_GAP,
             baseline: baseline,
@@ -269,6 +280,9 @@ impl<'f> Engine<'f> {
         }
         height = height.max(ascent + descent);
         let baseline = y + (height - ascent - descent) / 2.0 + ascent;
+        if self.first_baseline.is_none() {
+            self.first_baseline = Some(baseline);
+        }
         let used = fragments.iter().fold(0.0, |total, fragment| total + fragment.width);
         let mut cursor = x + match align {
             Align::Left => 0.0,
