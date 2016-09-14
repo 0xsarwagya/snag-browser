@@ -279,7 +279,8 @@ fn is_font_size(declaration: &Declaration) -> bool {
 
 fn apply_font_size(style: &mut ComputedStyle, parent: &ComputedStyle, values: &[Value]) {
     for value in values {
-        let size = match *value {
+        let (value, _) = split_font_size(value);
+        let size = match value {
             Value::Length(px, Unit::Px) => Some(px),
             Value::Length(em, Unit::Em) => Some(em * parent.font_size),
             Value::Length(rem, Unit::Rem) => Some(rem * DEFAULT_FONT_SIZE),
@@ -292,6 +293,15 @@ fn apply_font_size(style: &mut ComputedStyle, parent: &ComputedStyle, values: &[
             return;
         }
     }
+}
+
+fn split_font_size(value: &Value) -> (Value, Option<Value>) {
+    if let Value::Keyword(ref keyword) = *value {
+        if let Some(slash) = keyword.find('/') {
+            return (css::parse_value(&keyword[..slash]), Some(css::parse_value(&keyword[slash + 1..])));
+        }
+    }
+    (value.clone(), None)
 }
 
 fn keyword_font_size(keyword: &str, parent_size: f32) -> Option<f32> {
@@ -345,6 +355,13 @@ fn apply(style: &mut ComputedStyle, declaration: &Declaration) {
         "font-style" => style.italic = *first == keyword("italic") || *first == keyword("oblique"),
         "font-family" | "font" => {
             for value in values {
+                if let (_, Some(line_height)) = split_font_size(value) {
+                    style.line_height = match line_height {
+                        Value::Number(px) => px / font_size,
+                        Value::Length(px, Unit::Px) => px / font_size,
+                        _ => style.line_height,
+                    };
+                }
                 if let Value::Keyword(ref name) = *value {
                     if is_monospace_family(name) {
                         style.monospace = true;
