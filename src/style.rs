@@ -136,6 +136,7 @@ pub struct Styler {
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Origin {
     UserAgent,
+    Presentational,
     Author,
     Inline,
 }
@@ -196,7 +197,14 @@ impl Styler {
             .get("style")
             .map(|text| css::parse_declarations(text))
             .unwrap_or(Vec::new());
+        let hints = presentational_hints(element);
         let mut matched = self.matching_declarations(element, ancestors);
+        for (order, declaration) in hints.iter().enumerate() {
+            matched.push(Matched {
+                rank: (false, Origin::Presentational, (0, 0, 0), order),
+                declaration: declaration,
+            });
+        }
         for (order, declaration) in inline_declarations.iter().enumerate() {
             matched.push(Matched {
                 rank: (declaration.important, Origin::Inline, (0, 0, 0), order),
@@ -240,6 +248,26 @@ impl Styler {
         matched
     }
 }
+
+fn presentational_hints(element: &Element) -> Vec<Declaration> {
+    let mut css_text = String::new();
+    for &(attribute, property) in PRESENTATIONAL_ATTRIBUTES {
+        if let Some(value) = element.attributes.get(attribute) {
+            let value = value.trim();
+            let is_number = value.parse::<f32>().is_ok();
+            let unit = if is_number && property == "width" { "px" } else { "" };
+            css_text.push_str(&format!("{}: {}{};", property, value, unit));
+        }
+    }
+    css::parse_declarations(&css_text)
+}
+
+const PRESENTATIONAL_ATTRIBUTES: &'static [(&'static str, &'static str)] = &[
+    ("bgcolor", "background-color"),
+    ("color", "color"),
+    ("width", "width"),
+    ("align", "text-align"),
+];
 
 fn selector_matches(selector: &Selector, element: &Element, ancestors: &[&Element]) -> bool {
     let (last, rest) = match selector.compounds.split_last() {
