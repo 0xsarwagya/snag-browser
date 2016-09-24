@@ -167,7 +167,7 @@ impl Styler {
                       -> StyledNode<'a> {
         let style = match node.kind {
             NodeKind::Element(ref element) => self.compute(element, parent, ancestors),
-            NodeKind::Text(_) => parent.inherit(),
+            NodeKind::Text(_) => text_style(parent),
         };
         let mut children = Vec::new();
         if let NodeKind::Element(ref element) = node.kind {
@@ -247,6 +247,14 @@ impl Styler {
         }
         matched
     }
+}
+
+fn text_style(parent: &ComputedStyle) -> ComputedStyle {
+    let mut style = parent.inherit();
+    if parent.display == Display::Inline {
+        style.background = parent.background;
+    }
+    style
 }
 
 fn presentational_hints(element: &Element) -> Vec<Declaration> {
