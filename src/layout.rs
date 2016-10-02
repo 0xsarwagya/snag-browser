@@ -72,7 +72,7 @@ fn element_tag<'a>(node: &'a StyledNode) -> Option<&'a str> {
 
 fn is_block_level(node: &StyledNode) -> bool {
     match node.style.display {
-        Display::Block | Display::ListItem => true,
+        Display::Block | Display::ListItem | Display::TableRow | Display::TableCell => true,
         Display::None => false,
         Display::Inline => node.children.iter().any(is_block_level),
     }
@@ -136,7 +136,11 @@ impl<'f> Engine<'f> {
         let background_index = self.commands.len();
 
         let outer_baseline = self.first_baseline.take();
-        let content_height = self.children(node, content_x, content_y, width);
+        let content_height = if style.display == Display::TableRow {
+            self.row(node, content_x, content_y, width)
+        } else {
+            self.children(node, content_x, content_y, width)
+        };
         if style.display == Display::ListItem && style.list_marker {
             let baseline = self.first_baseline;
             self.marker(style, content_x, content_y, baseline, list_index);
@@ -181,6 +185,67 @@ impl<'f> Engine<'f> {
         }
         cursor += self.inline(&inline_items, x, cursor, width, node.style.text_align);
         cursor - y
+    }
+
+    fn row(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) -> f32 {
+        let cells: Vec<&StyledNode> = node.children
+            .iter()
+            .filter(|child| child.style.display == Display::TableCell)
+            .collect();
+        let widths = self.column_widths(&cells, width);
+        let mut cell_x = x;
+        let mut height: f32 = 0.0;
+        for (cell, cell_width) in cells.iter().zip(widths) {
+            height = height.max(self.block(cell, cell_x, y, cell_width, 0));
+            cell_x += cell_width;
+        }
+        height
+    }
+
+    fn column_widths(&self, cells: &[&StyledNode], width: f32) -> Vec<f32> {
+        let preferred: Vec<f32> = cells.iter()
+            .map(|cell| {
+                match cell.style.width {
+                    Size::Auto => self.preferred_width(cell),
+                    size => cell.style.resolve(size, width),
+                }
+            })
+            .collect();
+        let total = preferred.iter().fold(0.0, |sum, cell_width| sum + cell_width);
+        let last_auto = cells.iter().rposition(|cell| cell.style.width == Size::Auto);
+        preferred.iter()
+            .enumerate()
+            .map(|(index, &cell_width)| {
+                if total > width {
+                    cell_width * width / total
+                } else if Some(index) == last_auto {
+                    cell_width + width - total
+                } else {
+                    cell_width
+                }
+            })
+            .collect()
+    }
+
+    fn preferred_width(&self, node: &StyledNode) -> f32 {
+        let mut items = Vec::new();
+        let mut widest: f32 = 0.0;
+        for child in &node.children {
+            if is_block_level(child) {
+                widest = widest.max(self.preferred_width(child));
+            } else {
+                collect_inline(child, &mut items);
+            }
+        }
+        let inline_width = items.iter().fold(0.0, |sum, item| {
+            sum +
+            match *item {
+                Item::Word(ref text, style) => self.measure(text, font_spec(style)),
+                Item::Space(style) => self.measure(" ", font_spec(style)),
+                Item::Break => 0.0,
+            }
+        });
+        widest.max(inline_width)
     }
 
     fn marker(&mut self,

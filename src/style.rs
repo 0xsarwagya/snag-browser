@@ -9,6 +9,8 @@ pub enum Display {
     Block,
     Inline,
     ListItem,
+    TableRow,
+    TableCell,
     None,
 }
 
@@ -532,8 +534,11 @@ fn display_value(value: &Value) -> Option<Display> {
     match *value {
         Value::Keyword(ref keyword) => {
             match &keyword[..] {
-                "block" | "flex" | "grid" | "table" | "table-row" | "flow-root" => Some(Display::Block),
-                "inline" | "inline-block" | "inline-flex" | "table-cell" => Some(Display::Inline),
+                "block" | "flex" | "grid" | "table" | "flow-root" => Some(Display::Block),
+                "table-row-group" | "table-header-group" | "table-footer-group" => Some(Display::Block),
+                "table-row" => Some(Display::TableRow),
+                "table-cell" => Some(Display::TableCell),
+                "inline" | "inline-block" | "inline-flex" => Some(Display::Inline),
                 "list-item" => Some(Display::ListItem),
                 "none" => Some(Display::None),
                 _ => None,

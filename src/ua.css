@@ -1,6 +1,6 @@
 html, body, div, p, ul, ol, li, dl, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote,
 header, footer, nav, main, section, article, aside, figure, figcaption, form, fieldset,
-address, table, tr, hr, center, details, summary, menu, legend, caption {
+address, table, thead, tbody, tfoot, hr, center, details, summary, menu, legend, caption {
     display: block;
 }
 
@@ -10,6 +10,9 @@ object, canvas, video, audio, base {
 }
 
 li { display: list-item; }
+tr { display: table-row; }
+td, th { display: table-cell; }
+center table { margin-left: auto; margin-right: auto; }
 body { margin: 8px; color: black; background: white; line-height: 1.25; }
 p, dl, ul, ol, pre, blockquote, figure { margin: 1em 0; }
 ul, ol { padding-left: 40px; }
