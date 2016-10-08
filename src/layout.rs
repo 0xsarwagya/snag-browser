@@ -205,9 +205,12 @@ impl<'f> Engine<'f> {
     fn column_widths(&self, cells: &[&StyledNode], width: f32) -> Vec<f32> {
         let preferred: Vec<f32> = cells.iter()
             .map(|cell| {
-                match cell.style.width {
-                    Size::Auto => self.preferred_width(cell),
-                    size => cell.style.resolve(size, width),
+                let style = &cell.style;
+                let edges = [style.padding.left, style.padding.right, style.border.left, style.border.right];
+                let chrome = edges.iter().fold(0.0, |sum, &edge| sum + style.resolve(edge, width));
+                match style.width {
+                    Size::Auto => self.preferred_width(cell) + chrome,
+                    size => style.resolve(size, width) + chrome,
                 }
             })
             .collect();
