@@ -104,6 +104,17 @@ impl InputCallback for TypedChars {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct View {
+    scroll_y: f32,
+    hovered: Option<String>,
+    editing: bool,
+    address: String,
+    message: String,
+    size: (usize, usize),
+    generation: usize,
+}
+
 pub struct Browser {
     window: Window,
     canvas: Canvas,
@@ -117,6 +128,7 @@ pub struct Browser {
     hovered: Option<String>,
     typed: Rc<RefCell<Vec<char>>>,
     mouse_was_down: bool,
+    generation: usize,
 }
 
 impl Browser {
@@ -139,13 +151,21 @@ impl Browser {
             hovered: None,
             typed: typed,
             mouse_was_down: false,
+            generation: 0,
         };
         browser.open(address);
+        let mut painted = None;
         while browser.window.is_open() && !browser.window.is_key_down(Key::Escape) {
             browser.handle_resize();
             browser.handle_keys();
             browser.handle_mouse();
-            browser.render();
+            let view = browser.view();
+            if painted.as_ref() != Some(&view) {
+                browser.render();
+                painted = Some(view);
+            } else {
+                browser.window.update();
+            }
             thread::sleep(Duration::from_millis(FRAME));
         }
         Ok(())
@@ -175,6 +195,7 @@ impl Browser {
                 self.message.clear();
                 self.scroll_y = 0.0;
                 self.tab = Some(tab);
+                self.generation += 1;
             }
             Err(error) => self.message = error,
         }
@@ -195,6 +216,7 @@ impl Browser {
         if let Some(ref mut tab) = self.tab {
             tab.relayout(&self.fonts, width as f32);
         }
+        self.generation += 1;
     }
 
     fn handle_keys(&mut self) {
@@ -302,6 +324,18 @@ impl Browser {
         let page_height = self.tab.as_ref().map_or(0.0, |tab| tab.page.height);
         let max_scroll = (page_height - self.viewport_height()).max(0.0);
         self.scroll_y = (self.scroll_y + delta).max(0.0).min(max_scroll);
+    }
+
+    fn view(&self) -> View {
+        View {
+            scroll_y: self.scroll_y,
+            hovered: self.hovered.clone(),
+            editing: self.editing,
+            address: self.address.clone(),
+            message: self.message.clone(),
+            size: (self.canvas.width, self.canvas.height),
+            generation: self.generation,
+        }
     }
 
     fn render(&mut self) {
