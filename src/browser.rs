@@ -121,6 +121,7 @@ pub struct Browser {
     fonts: Fonts,
     tab: Option<Tab>,
     history: Vec<Url>,
+    forward: Vec<Url>,
     scroll_y: f32,
     address: String,
     editing: bool,
@@ -144,6 +145,7 @@ impl Browser {
             fonts: Fonts::new(),
             tab: None,
             history: Vec::new(),
+            forward: Vec::new(),
             scroll_y: 0.0,
             address: address.to_string(),
             editing: false,
@@ -203,8 +205,24 @@ impl Browser {
 
     fn back(&mut self) {
         if let Some(url) = self.history.pop() {
+            if let Some(current) = self.current_url() {
+                self.forward.push(current);
+            }
             self.load(url);
         }
+    }
+
+    fn go_forward(&mut self) {
+        if let Some(url) = self.forward.pop() {
+            if let Some(current) = self.current_url() {
+                self.history.push(current);
+            }
+            self.load(url);
+        }
+    }
+
+    fn current_url(&self) -> Option<Url> {
+        self.tab.as_ref().map(|tab| tab.url.clone())
     }
 
     fn handle_resize(&mut self) {
@@ -244,6 +262,7 @@ impl Browser {
                 Key::End => self.scroll_by(::std::f32::MAX),
                 Key::Backspace => self.back(),
                 Key::Left if command => self.back(),
+                Key::Right if command => self.go_forward(),
                 Key::R if command => self.reload(),
                 _ => {}
             }
@@ -267,8 +286,7 @@ impl Browser {
     }
 
     fn reload(&mut self) {
-        let url = self.tab.as_ref().map(|tab| tab.url.clone());
-        if let Some(url) = url {
+        if let Some(url) = self.current_url() {
             self.load(url);
         }
     }
