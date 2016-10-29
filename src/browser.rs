@@ -181,9 +181,10 @@ impl Browser {
     }
 
     fn navigate(&mut self, url: Url) {
-        if let Some(ref tab) = self.tab {
-            self.history.push(tab.url.clone());
+        if let Some(current) = self.current_url() {
+            self.history.push(current);
         }
+        self.forward.clear();
         self.load(url);
     }
 
