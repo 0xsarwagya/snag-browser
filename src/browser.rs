@@ -25,6 +25,7 @@ const STATUS_HEIGHT: f32 = 22.0;
 const LINE_SCROLL: f32 = 40.0;
 const WHEEL_SCROLL: f32 = 12.0;
 const FRAME: u64 = 16;
+const SEARCH_URL: &'static str = "https://en.wikipedia.org/w/index.php?search=";
 
 pub struct Tab {
     pub url: Url,
@@ -174,7 +175,12 @@ impl Browser {
     }
 
     fn open(&mut self, address: &str) {
-        match Url::parse(address) {
+        let address = if looks_like_search(address) {
+            format!("{}{}", SEARCH_URL, address.trim().replace(' ', "+"))
+        } else {
+            address.to_string()
+        };
+        match Url::parse(&address) {
             Ok(url) => self.navigate(url),
             Err(error) => self.message = error,
         }
@@ -392,6 +398,11 @@ impl Browser {
         }
         commands
     }
+}
+
+fn looks_like_search(address: &str) -> bool {
+    let address = address.trim();
+    !address.contains("://") && (address.contains(' ') || !address.contains('.')) && !address.starts_with("localhost")
 }
 
 fn fill(x: f32, y: f32, width: f32, height: f32, color: Color) -> Command {
