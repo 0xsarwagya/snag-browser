@@ -16,7 +16,7 @@ use layout::{self, Page};
 use net;
 use paint::{Canvas, Command};
 use style::Styler;
-use url::Url;
+use url::{self, Url};
 
 const WIDTH: usize = 1024;
 const HEIGHT: usize = 768;
@@ -176,7 +176,7 @@ impl Browser {
 
     fn open(&mut self, address: &str) {
         let address = if looks_like_search(address) {
-            format!("{}{}", SEARCH_URL, address.trim().replace(' ', "+"))
+            format!("{}{}", SEARCH_URL, url::encode_query(address.trim()))
         } else {
             address.to_string()
         };

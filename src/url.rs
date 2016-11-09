@@ -106,6 +106,18 @@ impl fmt::Display for Url {
     }
 }
 
+pub fn encode_query(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'...b'Z' | b'a'...b'z' | b'0'...b'9' | b'-' | b'_' | b'.' | b'~' => encoded.push(byte as char),
+            b' ' => encoded.push('+'),
+            _ => encoded.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    encoded
+}
+
 fn strip_fragment(path: &str) -> &str {
     match path.find('#') {
         Some(index) => &path[..index],
@@ -156,6 +168,11 @@ mod tests {
     fn joins_relative_paths() {
         let base = Url::parse("http://example.com/docs/guide/index.html").unwrap();
         assert_eq!(base.join("../api.html").unwrap().to_string(), "http://example.com/docs/api.html");
+    }
+
+    #[test]
+    fn encodes_query_text() {
+        assert_eq!(super::encode_query("a&b c#d"), "a%26b+c%23d");
     }
 
     #[test]
