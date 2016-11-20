@@ -2,12 +2,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use css::Color;
-use dom::NodeKind;
+use dom::{Element, NodeKind};
 use font::{Fonts, FontSpec};
 use paint::Command;
 use style::{Align, ComputedStyle, Display, Size, StyledNode};
 
 const MARKER_GAP: f32 = 6.0;
+const FIELD_WIDTH: f32 = 150.0;
+const FIELD_PADDING: f32 = 4.0;
 
 pub struct LinkArea {
     pub x: f32,
@@ -81,6 +83,7 @@ fn is_block_level(node: &StyledNode) -> bool {
 enum Item<'a> {
     Word(String, &'a ComputedStyle),
     Space(&'a ComputedStyle),
+    Field(String, &'a ComputedStyle),
     Break,
 }
 
@@ -88,6 +91,7 @@ struct Fragment<'a> {
     text: String,
     width: f32,
     style: &'a ComputedStyle,
+    is_field: bool,
 }
 
 struct Engine<'f> {
@@ -245,6 +249,7 @@ impl<'f> Engine<'f> {
             match *item {
                 Item::Word(ref text, style) => self.measure(text, font_spec(style)),
                 Item::Space(style) => self.measure(" ", font_spec(style)),
+                Item::Field(..) => FIELD_WIDTH,
                 Item::Break => 0.0,
             }
         });
@@ -295,9 +300,13 @@ impl<'f> Engine<'f> {
                         pending_space = Some(style);
                     }
                 }
-                Item::Word(ref text, style) => {
+                Item::Word(ref text, style) | Item::Field(ref text, style) => {
+                    let is_field = match *item {
+                        Item::Field(..) => true,
+                        _ => false,
+                    };
                     let font = font_spec(style);
-                    let word_width = self.measure(text, font);
+                    let word_width = if is_field { FIELD_WIDTH } else { self.measure(text, font) };
                     let space_width = pending_space.map_or(0.0, |space| self.measure(" ", font_spec(space)));
                     let wraps = !style.preformatted && !line.is_empty() &&
                                 line_width + space_width + word_width > width;
@@ -310,6 +319,7 @@ impl<'f> Engine<'f> {
                             text: " ".to_string(),
                             width: space_width,
                             style: space_style,
+                            is_field: false,
                         });
                         line_width += space_width;
                     }
@@ -318,6 +328,7 @@ impl<'f> Engine<'f> {
                         text: text.clone(),
                         width: word_width,
                         style: style,
+                        is_field: is_field,
                     });
                     line_width += word_width;
                 }
@@ -359,6 +370,11 @@ impl<'f> Engine<'f> {
         };
         for fragment in fragments {
             let style = fragment.style;
+            if fragment.is_field {
+                self.field(&fragment, cursor, y, height, baseline);
+                cursor += fragment.width;
+                continue;
+            }
             if !is_transparent(style.background) {
                 self.commands.push(rect(cursor, y, fragment.width, height, style.background));
             }
@@ -386,6 +402,23 @@ impl<'f> Engine<'f> {
         height
     }
 
+    fn field(&mut self, fragment: &Fragment, x: f32, y: f32, height: f32, baseline: f32) {
+        let font = font_spec(fragment.style);
+        let mut text = fragment.text.clone();
+        while !text.is_empty() && self.measure(&text, font) > fragment.width - FIELD_PADDING * 2.0 {
+            text.pop();
+        }
+        self.commands.push(rect(x, y + 1.0, fragment.width, height - 2.0, Color::rgb(160, 160, 160)));
+        self.commands.push(rect(x + 1.0, y + 2.0, fragment.width - 2.0, height - 4.0, Color::rgb(255, 255, 255)));
+        self.commands.push(Command::Text {
+            x: x + FIELD_PADDING,
+            baseline: baseline,
+            text: text,
+            font: font,
+            color: Color::rgb(117, 117, 117),
+        });
+    }
+
     fn measure(&self, text: &str, font: FontSpec) -> f32 {
         let key = (text.to_string(), font);
         if let Some(width) = self.widths.borrow().get(&key) {
@@ -400,7 +433,9 @@ impl<'f> Engine<'f> {
 fn merge(fragments: Vec<Fragment>) -> Vec<Fragment> {
     let mut merged: Vec<Fragment> = Vec::new();
     for fragment in fragments {
-        let same_style = merged.last().map_or(false, |last| same_run(last.style, fragment.style));
+        let same_style = merged.last().map_or(false, |last| {
+            !last.is_field && !fragment.is_field && same_run(last.style, fragment.style)
+        });
         if same_style {
             let last = merged.last_mut().unwrap();
             last.text.push_str(&fragment.text);
@@ -430,6 +465,7 @@ fn collect_inline<'a>(node: &'a StyledNode, items: &mut Vec<Item<'a>>) {
                         }
                     }
                 }
+                "input" => collect_input(element, &node.style, items),
                 _ => {
                     for child in &node.children {
                         if child.style.display != Display::None {
@@ -439,6 +475,21 @@ fn collect_inline<'a>(node: &'a StyledNode, items: &mut Vec<Item<'a>>) {
                 }
             }
         }
+    }
+}
+
+fn collect_input<'a>(element: &Element, style: &'a ComputedStyle, items: &mut Vec<Item<'a>>) {
+    let attribute = |name: &str| element.attributes.get(name).map(|value| value.trim().to_string());
+    let input_type = attribute("type").unwrap_or(String::new()).to_lowercase();
+    let value = attribute("value");
+    match &input_type[..] {
+        "hidden" => {}
+        "checkbox" => items.push(Item::Word("\u{2610}".to_string(), style)),
+        "radio" => items.push(Item::Word("\u{25cb}".to_string(), style)),
+        "submit" | "button" | "reset" => {
+            items.push(Item::Word(format!("[{}]", value.unwrap_or("Submit".to_string())), style))
+        }
+        _ => items.push(Item::Field(value.or(attribute("placeholder")).unwrap_or(String::new()), style)),
     }
 }
 
