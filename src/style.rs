@@ -217,7 +217,7 @@ impl Styler {
         for entry in matched.iter().filter(|entry| is_font_size(entry.declaration)) {
             apply_font_size(&mut style, parent, &entry.declaration.values);
         }
-        for entry in matched.iter().filter(|entry| !is_font_size(entry.declaration)) {
+        for entry in matched.iter().filter(|entry| entry.declaration.name != "font-size") {
             apply(&mut style, entry.declaration);
         }
         if element.attributes.contains_key("hidden") {
@@ -395,7 +395,7 @@ fn apply(style: &mut ComputedStyle, declaration: &Declaration) {
             for value in values {
                 if let (_, Some(line_height)) = split_font_size(value) {
                     style.line_height = match line_height {
-                        Value::Number(px) => px / font_size,
+                        Value::Number(factor) => factor,
                         Value::Length(px, Unit::Px) => px / font_size,
                         _ => style.line_height,
                     };
@@ -582,6 +582,14 @@ mod tests {
     #[test]
     fn matches_descendant_selectors() {
         assert_eq!(styled_display("<body><p>x</p></body>", "body p { display: none }"), Display::None);
+    }
+
+    #[test]
+    fn reads_unitless_line_height_from_font_shorthand() {
+        let document = html::parse("<body><p>x</p></body>");
+        let styler = Styler::new(vec![css::parse("p { font: 16px/1.5 sans-serif }")]);
+        let root = styler.style(&document);
+        assert_eq!(root.children[0].children[0].style.line_height, 1.5);
     }
 
     #[test]
