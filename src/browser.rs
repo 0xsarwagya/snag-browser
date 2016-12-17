@@ -249,8 +249,7 @@ impl Browser {
         let command = self.window.is_key_down(Key::LeftSuper) || self.window.is_key_down(Key::RightSuper) ||
                       self.window.is_key_down(Key::LeftCtrl);
         if command && self.window.is_key_pressed(Key::L, KeyRepeat::No) {
-            self.editing = true;
-            self.address.clear();
+            self.focus_address();
             return;
         }
         if self.editing {
@@ -273,6 +272,13 @@ impl Browser {
                 Key::R if command => self.reload(),
                 _ => {}
             }
+        }
+    }
+
+    fn focus_address(&mut self) {
+        if !self.editing {
+            self.editing = true;
+            self.address.clear();
         }
     }
 
@@ -316,7 +322,7 @@ impl Browser {
             return;
         }
         if y < TOOLBAR_HEIGHT {
-            self.editing = true;
+            self.focus_address();
             return;
         }
         self.editing = false;
