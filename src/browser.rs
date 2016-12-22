@@ -131,6 +131,7 @@ pub struct Browser {
     typed: Rc<RefCell<Vec<char>>>,
     mouse_was_down: bool,
     generation: usize,
+    should_quit: bool,
 }
 
 impl Browser {
@@ -155,10 +156,11 @@ impl Browser {
             typed: typed,
             mouse_was_down: false,
             generation: 0,
+            should_quit: false,
         };
         browser.open(address);
         let mut painted = None;
-        while browser.window.is_open() && !browser.window.is_key_down(Key::Escape) {
+        while browser.window.is_open() && !browser.should_quit {
             browser.handle_resize();
             browser.handle_keys();
             browser.handle_mouse();
@@ -256,6 +258,9 @@ impl Browser {
             self.edit_address(&typed);
             return;
         }
+        if self.window.is_key_pressed(Key::Escape, KeyRepeat::No) {
+            self.should_quit = true;
+        }
         let pressed = self.window.get_keys_pressed(KeyRepeat::Yes).unwrap_or(Vec::new());
         let viewport = self.viewport_height();
         for key in pressed {
@@ -295,6 +300,10 @@ impl Browser {
             self.editing = false;
             let address = self.address.clone();
             self.open(&address);
+        }
+        if self.window.is_key_pressed(Key::Escape, KeyRepeat::No) {
+            self.editing = false;
+            self.address = self.current_url().map_or(String::new(), |url| url.to_string());
         }
     }
 

@@ -30,7 +30,7 @@ Render a page to an image without opening a window:
 | Cmd+Right | Forward |
 | Cmd+R | Reload |
 | Arrows, Space, Page Up/Down, Home, End | Scroll |
-| Esc | Quit |
+| Esc | Cancel typing, or quit |
 
 ## What works
 
