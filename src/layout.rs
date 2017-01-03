@@ -57,12 +57,8 @@ fn page_background(root: &StyledNode) -> Color {
     let candidates = [Some(root.style.background), body.map(|body| body.style.background)];
     candidates.iter()
         .filter_map(|color| *color)
-        .find(|color| !is_transparent(*color))
+        .find(|color| !color.is_transparent())
         .unwrap_or(Color::rgb(255, 255, 255))
-}
-
-fn is_transparent(color: Color) -> bool {
-    color.a == 0
 }
 
 fn element_tag<'a>(node: &'a StyledNode) -> Option<&'a str> {
@@ -154,7 +150,7 @@ impl<'f> Engine<'f> {
         let box_width = width + chrome;
         let box_height = content_height + padding_top + padding_bottom + border_top + border_bottom;
         let mut decorations = Vec::new();
-        if !is_transparent(style.background) {
+        if !style.background.is_transparent() {
             decorations.push(rect(box_x, box_y, box_width, box_height, style.background));
         }
         let color = style.border_color;
@@ -375,7 +371,7 @@ impl<'f> Engine<'f> {
                 cursor += fragment.width;
                 continue;
             }
-            if !is_transparent(style.background) {
+            if !style.background.is_transparent() {
                 self.commands.push(rect(cursor, y, fragment.width, height, style.background));
             }
             if style.underline {
