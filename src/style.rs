@@ -22,6 +22,38 @@ pub enum Align {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Clear {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub position: Position,
+    pub inset: Edges,
+    pub float: Float,
+    pub clear: Clear,
+    pub contains_floats: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Size {
     Auto,
     Px(f32),
@@ -57,6 +89,9 @@ pub struct ComputedStyle {
     pub border_color: Color,
     pub width: Size,
     pub max_width: Size,
+    pub height: Size,
+    pub min_height: Size,
+    pub placement: Placement,
     pub link: Option<String>,
 }
 
@@ -67,13 +102,33 @@ pub struct StyledNode<'a> {
 }
 
 impl Edges {
-    fn zero() -> Edges {
+    fn uniform(size: Size) -> Edges {
         Edges {
-            top: Size::Px(0.0),
-            right: Size::Px(0.0),
-            bottom: Size::Px(0.0),
-            left: Size::Px(0.0),
+            top: size,
+            right: size,
+            bottom: size,
+            left: size,
         }
+    }
+
+    fn zero() -> Edges {
+        Edges::uniform(Size::Px(0.0))
+    }
+}
+
+impl Placement {
+    fn normal_flow() -> Placement {
+        Placement {
+            position: Position::Static,
+            inset: Edges::uniform(Size::Auto),
+            float: Float::None,
+            clear: Clear::None,
+            contains_floats: false,
+        }
+    }
+
+    pub fn is_out_of_flow(&self) -> bool {
+        self.position == Position::Absolute || self.position == Position::Fixed
     }
 }
 
@@ -99,6 +154,9 @@ impl ComputedStyle {
             border_color: Color::rgb(0, 0, 0),
             width: Size::Auto,
             max_width: Size::Auto,
+            height: Size::Auto,
+            min_height: Size::Auto,
+            placement: Placement::normal_flow(),
             link: None,
         }
     }
@@ -369,6 +427,9 @@ fn apply(style: &mut ComputedStyle, declaration: &Declaration) {
             if let Some(display) = display_value(first) {
                 style.display = display;
             }
+            if *first == keyword("flow-root") {
+                style.placement.contains_floats = true;
+            }
         }
         "color" => {
             if let Value::Color(color) = *first {
@@ -440,6 +501,36 @@ fn apply(style: &mut ComputedStyle, declaration: &Declaration) {
                 *value == keyword("upper-roman")
             });
         }
+        "position" => {
+            style.placement.position = match *first {
+                Value::Keyword(ref keyword) if keyword == "relative" || keyword == "sticky" => Position::Relative,
+                Value::Keyword(ref keyword) if keyword == "absolute" => Position::Absolute,
+                Value::Keyword(ref keyword) if keyword == "fixed" => Position::Fixed,
+                _ => Position::Static,
+            }
+        }
+        "top" => style.placement.inset.top = size_value(first, font_size),
+        "right" => style.placement.inset.right = size_value(first, font_size),
+        "bottom" => style.placement.inset.bottom = size_value(first, font_size),
+        "left" => style.placement.inset.left = size_value(first, font_size),
+        "float" => {
+            style.placement.float = match *first {
+                Value::Keyword(ref keyword) if keyword == "left" => Float::Left,
+                Value::Keyword(ref keyword) if keyword == "right" => Float::Right,
+                _ => Float::None,
+            }
+        }
+        "clear" => {
+            style.placement.clear = match *first {
+                Value::Keyword(ref keyword) if keyword == "left" => Clear::Left,
+                Value::Keyword(ref keyword) if keyword == "right" => Clear::Right,
+                Value::Keyword(ref keyword) if keyword == "both" => Clear::Both,
+                _ => Clear::None,
+            }
+        }
+        "overflow" | "overflow-x" | "overflow-y" => style.placement.contains_floats = *first != keyword("visible"),
+        "height" => style.height = size_value(first, font_size),
+        "min-height" => style.min_height = size_value(first, font_size),
         "width" => style.width = size_value(first, font_size),
         "max-width" => style.max_width = size_value(first, font_size),
         "margin" => style.margin = edges(values, font_size),
@@ -590,6 +681,14 @@ mod tests {
         let styler = Styler::new(vec![css::parse("p { font: 16px/1.5 sans-serif }")]);
         let root = styler.style(&document);
         assert_eq!(root.children[0].children[0].style.line_height, 1.5);
+    }
+
+    #[test]
+    fn computes_floats() {
+        let document = html::parse("<body><p>x</p></body>");
+        let styler = Styler::new(vec![css::parse("p { float: right }")]);
+        let root = styler.style(&document);
+        assert_eq!(root.children[0].children[0].style.placement.float, super::Float::Right);
     }
 
     #[test]
