@@ -1,11 +1,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem;
 
 use css::Color;
 use dom::{Element, NodeKind};
 use font::{Fonts, FontSpec};
 use paint::Command;
-use style::{Align, ComputedStyle, Display, Size, StyledNode};
+use style::{Align, ComputedStyle, Display, Position, Size, StyledNode};
 
 const MARKER_GAP: f32 = 6.0;
 const FIELD_WIDTH: f32 = 150.0;
@@ -19,34 +20,75 @@ pub struct LinkArea {
     pub href: String,
 }
 
-pub struct Page {
+#[derive(Default)]
+pub struct Layer {
     pub commands: Vec<Command>,
     pub links: Vec<LinkArea>,
+}
+
+pub struct Page {
+    pub content: Layer,
+    pub fixed: Layer,
     pub height: f32,
     pub background: Color,
 }
 
-impl Page {
+impl Layer {
     pub fn link_at(&self, x: f32, y: f32) -> Option<&str> {
         self.links
             .iter()
+            .rev()
             .find(|area| x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height)
             .map(|area| &area.href[..])
     }
+
+    fn translate_from(&mut self, mark: (usize, usize), dx: f32, dy: f32) {
+        for command in &mut self.commands[mark.0..] {
+            command.translate(dx, dy);
+        }
+        for link in &mut self.links[mark.1..] {
+            link.x += dx;
+            link.y += dy;
+        }
+    }
+
+    fn mark(&self) -> (usize, usize) {
+        (self.commands.len(), self.links.len())
+    }
 }
 
-pub fn layout(root: &StyledNode, fonts: &Fonts, viewport_width: f32) -> Page {
+#[derive(Clone, Copy)]
+struct ContainingBlock {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: Option<f32>,
+}
+
+pub fn layout(root: &StyledNode, fonts: &Fonts, viewport_width: f32, viewport_height: f32) -> Page {
+    let viewport = ContainingBlock {
+        x: 0.0,
+        y: 0.0,
+        width: viewport_width,
+        height: Some(viewport_height),
+    };
     let mut engine = Engine {
         fonts: fonts,
         widths: RefCell::new(HashMap::new()),
-        commands: Vec::new(),
-        links: Vec::new(),
+        layer: Layer::default(),
+        overlay: Layer::default(),
+        fixed: Layer::default(),
         first_baseline: None,
+        viewport: viewport,
+        positioned: vec![viewport],
     };
     let height = engine.block(root, 0.0, 0.0, viewport_width, 0);
+    let mut content = engine.layer;
+    content.commands.extend(engine.overlay.commands);
+    content.links.extend(engine.overlay.links);
     Page {
-        commands: engine.commands,
-        links: engine.links,
+        content: content,
+        fixed: engine.fixed,
         height: height,
         background: page_background(root),
     }
@@ -70,8 +112,9 @@ fn element_tag<'a>(node: &'a StyledNode) -> Option<&'a str> {
 
 fn is_block_level(node: &StyledNode) -> bool {
     match node.style.display {
-        Display::Block | Display::ListItem | Display::TableRow | Display::TableCell => true,
         Display::None => false,
+        _ if node.style.placement.is_out_of_flow() => true,
+        Display::Block | Display::ListItem | Display::TableRow | Display::TableCell => true,
         Display::Inline => node.children.iter().any(is_block_level),
     }
 }
@@ -93,9 +136,12 @@ struct Fragment<'a> {
 struct Engine<'f> {
     fonts: &'f Fonts,
     widths: RefCell<HashMap<(String, FontSpec), f32>>,
-    commands: Vec<Command>,
-    links: Vec<LinkArea>,
+    layer: Layer,
+    overlay: Layer,
+    fixed: Layer,
     first_baseline: Option<f32>,
+    viewport: ContainingBlock,
+    positioned: Vec<ContainingBlock>,
 }
 
 impl<'f> Engine<'f> {
@@ -133,14 +179,30 @@ impl<'f> Engine<'f> {
         let box_y = y + margin_top;
         let content_x = box_x + border_left + padding_left;
         let content_y = box_y + border_top + padding_top;
-        let background_index = self.commands.len();
+        let background_index = self.layer.commands.len();
+        let establishes_containing_block = style.placement.position != Position::Static;
+        if establishes_containing_block {
+            self.positioned.push(ContainingBlock {
+                x: box_x + border_left,
+                y: box_y + border_top,
+                width: width + padding_left + padding_right,
+                height: match style.height {
+                    Size::Px(px) => Some(px + padding_top + padding_bottom),
+                    _ => None,
+                },
+            });
+        }
 
         let outer_baseline = self.first_baseline.take();
-        let content_height = if style.display == Display::TableRow {
+        let flow_height = if style.display == Display::TableRow {
             self.row(node, content_x, content_y, width)
         } else {
             self.children(node, content_x, content_y, width)
         };
+        let content_height = flow_height.max(fixed_height(style.min_height)).max(fixed_height(style.height));
+        if establishes_containing_block {
+            self.positioned.pop();
+        }
         if style.display == Display::ListItem && style.list_marker {
             let baseline = self.first_baseline;
             self.marker(style, content_x, content_y, baseline, list_index);
@@ -159,7 +221,7 @@ impl<'f> Engine<'f> {
         decorations.push(rect(box_x, box_y, border_left, box_height, color));
         decorations.push(rect(box_x + box_width - border_right, box_y, border_right, box_height, color));
         for (offset, decoration) in decorations.into_iter().filter(has_area).enumerate() {
-            self.commands.insert(background_index + offset, decoration);
+            self.layer.commands.insert(background_index + offset, decoration);
         }
         margin_top + box_height + margin_bottom
     }
@@ -175,16 +237,60 @@ impl<'f> Engine<'f> {
             if is_block_level(child) {
                 cursor += self.inline(&inline_items, x, cursor, width, node.style.text_align);
                 inline_items.clear();
+                if child.style.placement.is_out_of_flow() {
+                    self.out_of_flow(child, x, cursor);
+                    continue;
+                }
                 if child.style.display == Display::ListItem {
                     list_index += 1;
                 }
+                let mark = self.layer.mark();
                 cursor += self.block(child, x, cursor, width, list_index);
+                if child.style.placement.position == Position::Relative {
+                    let (dx, dy) = relative_offset(&child.style, width);
+                    self.layer.translate_from(mark, dx, dy);
+                }
             } else {
                 collect_inline(child, &mut inline_items);
             }
         }
         cursor += self.inline(&inline_items, x, cursor, width, node.style.text_align);
         cursor - y
+    }
+
+    fn out_of_flow(&mut self, node: &StyledNode, static_x: f32, static_y: f32) {
+        let style = &node.style;
+        let is_fixed = style.placement.position == Position::Fixed;
+        let containing = if is_fixed { self.viewport } else { *self.positioned.last().unwrap() };
+        let inset = style.placement.inset;
+        let resolve = |size: Size| style.resolve(size, containing.width);
+        let available = match (style.width, inset.left, inset.right) {
+            (Size::Auto, Size::Auto, _) | (Size::Auto, _, Size::Auto) => {
+                let fit = self.preferred_width(node) + horizontal_chrome(style, containing.width);
+                fit.min(containing.width)
+            }
+            (Size::Auto, left, right) => containing.width - resolve(left) - resolve(right),
+            _ => containing.width,
+        };
+        let x = match (inset.left, inset.right) {
+            (Size::Auto, Size::Auto) => static_x,
+            (Size::Auto, right) => containing.x + containing.width - resolve(right),
+            (left, _) => containing.x + resolve(left),
+        };
+        let saved = mem::replace(&mut self.layer, Layer::default());
+        let height = self.block(node, x, 0.0, available, 0);
+        let y = match (inset.top, inset.bottom, containing.height) {
+            (Size::Auto, Size::Auto, _) | (Size::Auto, _, None) => static_y,
+            (Size::Auto, bottom, Some(containing_height)) => {
+                containing.y + containing_height - resolve(bottom) - height
+            }
+            (top, _, _) => containing.y + resolve(top),
+        };
+        let mut placed = mem::replace(&mut self.layer, saved);
+        placed.translate_from((0, 0), 0.0, y);
+        let target = if is_fixed { &mut self.fixed } else { &mut self.overlay };
+        target.commands.extend(placed.commands);
+        target.links.extend(placed.links);
     }
 
     fn row(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) -> f32 {
@@ -269,7 +375,7 @@ impl<'f> Engine<'f> {
         let line_height = style.font_size * style.line_height;
         let centered = content_y + (line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent;
         let baseline = first_baseline.unwrap_or(centered);
-        self.commands.push(Command::Text {
+        self.layer.commands.push(Command::Text {
             x: content_x - width - MARKER_GAP,
             baseline: baseline,
             text: text,
@@ -372,13 +478,13 @@ impl<'f> Engine<'f> {
                 continue;
             }
             if !style.background.is_transparent() {
-                self.commands.push(rect(cursor, y, fragment.width, height, style.background));
+                self.layer.commands.push(rect(cursor, y, fragment.width, height, style.background));
             }
             if style.underline {
-                self.commands.push(rect(cursor, baseline + 2.0, fragment.width, 1.0, style.color));
+                self.layer.commands.push(rect(cursor, baseline + 2.0, fragment.width, 1.0, style.color));
             }
             if let Some(ref href) = style.link {
-                self.links.push(LinkArea {
+                self.layer.links.push(LinkArea {
                     x: cursor,
                     y: y,
                     width: fragment.width,
@@ -386,7 +492,7 @@ impl<'f> Engine<'f> {
                     href: href.clone(),
                 });
             }
-            self.commands.push(Command::Text {
+            self.layer.commands.push(Command::Text {
                 x: cursor,
                 baseline: baseline,
                 text: fragment.text,
@@ -404,9 +510,9 @@ impl<'f> Engine<'f> {
         while !text.is_empty() && self.measure(&text, font) > fragment.width - FIELD_PADDING * 2.0 {
             text.pop();
         }
-        self.commands.push(rect(x, y + 1.0, fragment.width, height - 2.0, Color::rgb(160, 160, 160)));
-        self.commands.push(rect(x + 1.0, y + 2.0, fragment.width - 2.0, height - 4.0, Color::rgb(255, 255, 255)));
-        self.commands.push(Command::Text {
+        self.layer.commands.push(rect(x, y + 1.0, fragment.width, height - 2.0, Color::rgb(160, 160, 160)));
+        self.layer.commands.push(rect(x + 1.0, y + 2.0, fragment.width - 2.0, height - 4.0, Color::rgb(255, 255, 255)));
+        self.layer.commands.push(Command::Text {
             x: x + FIELD_PADDING,
             baseline: baseline,
             text: text,
@@ -516,6 +622,31 @@ fn collect_text<'a>(text: &str, style: &'a ComputedStyle, items: &mut Vec<Item<'
             items.push(Item::Space(style));
         }
     }
+}
+
+fn fixed_height(size: Size) -> f32 {
+    match size {
+        Size::Px(px) => px,
+        _ => 0.0,
+    }
+}
+
+fn horizontal_chrome(style: &ComputedStyle, containing_width: f32) -> f32 {
+    let edges = [style.margin.left,
+                 style.margin.right,
+                 style.padding.left,
+                 style.padding.right,
+                 style.border.left,
+                 style.border.right];
+    edges.iter().fold(0.0, |sum, &edge| sum + style.resolve(edge, containing_width))
+}
+
+fn relative_offset(style: &ComputedStyle, containing_width: f32) -> (f32, f32) {
+    let inset = style.placement.inset;
+    let resolve = |size: Size| style.resolve(size, containing_width);
+    let dx = if inset.left != Size::Auto { resolve(inset.left) } else { -resolve(inset.right) };
+    let dy = if inset.top != Size::Auto { resolve(inset.top) } else { -resolve(inset.bottom) };
+    (dx, dy)
 }
 
 fn font_spec(style: &ComputedStyle) -> FontSpec {

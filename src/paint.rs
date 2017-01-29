@@ -18,6 +18,21 @@ pub enum Command {
     },
 }
 
+impl Command {
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match *self {
+            Command::Rect { ref mut x, ref mut y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Command::Text { ref mut x, ref mut baseline, .. } => {
+                *x += dx;
+                *baseline += dy;
+            }
+        }
+    }
+}
+
 pub struct Canvas {
     pub width: usize,
     pub height: usize,

@@ -36,7 +36,7 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn load(url: &Url, fonts: &Fonts, width: f32) -> Result<Tab, String> {
+    pub fn load(url: &Url, fonts: &Fonts, width: f32, height: f32) -> Result<Tab, String> {
         let response = try!(net::fetch(url));
         let document = html::parse(&response.text());
         let sheets = stylesheets(&document, &response.url);
@@ -46,7 +46,7 @@ impl Tab {
         let styler = Styler::new(sheets);
         let page = {
             let styled = styler.style(&document);
-            layout::layout(&styled, fonts, width)
+            layout::layout(&styled, fonts, width, height)
         };
         Ok(Tab {
             url: response.url,
@@ -57,9 +57,9 @@ impl Tab {
         })
     }
 
-    pub fn relayout(&mut self, fonts: &Fonts, width: f32) {
+    pub fn relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
         let styled = self.styler.style(&self.document);
-        self.page = layout::layout(&styled, fonts, width);
+        self.page = layout::layout(&styled, fonts, width, height);
     }
 }
 
@@ -200,7 +200,8 @@ impl Browser {
         self.address = url.to_string();
         self.message = format!("Loading {}\u{2026}", url);
         self.render();
-        match Tab::load(&url, &self.fonts, self.canvas.width as f32) {
+        let viewport_height = self.viewport_height();
+        match Tab::load(&url, &self.fonts, self.canvas.width as f32, viewport_height) {
             Ok(tab) => {
                 self.address = tab.url.to_string();
                 self.message.clear();
@@ -240,8 +241,9 @@ impl Browser {
             return;
         }
         self.canvas = Canvas::new(width, height);
+        let viewport_height = self.viewport_height();
         if let Some(ref mut tab) = self.tab {
-            tab.relayout(&self.fonts, width as f32);
+            tab.relayout(&self.fonts, width as f32, viewport_height);
         }
         self.generation += 1;
     }
@@ -353,7 +355,12 @@ impl Browser {
         if y < TOOLBAR_HEIGHT || y > self.canvas.height as f32 - STATUS_HEIGHT {
             return None;
         }
-        tab.page.link_at(x, y - TOOLBAR_HEIGHT + self.scroll_y).map(|href| href.to_string())
+        let screen_y = y - TOOLBAR_HEIGHT;
+        tab.page
+            .fixed
+            .link_at(x, screen_y)
+            .or_else(|| tab.page.content.link_at(x, screen_y + self.scroll_y))
+            .map(|href| href.to_string())
     }
 
     fn viewport_height(&self) -> f32 {
@@ -382,7 +389,8 @@ impl Browser {
         let background = self.tab.as_ref().map_or(Color::rgb(255, 255, 255), |tab| tab.page.background);
         self.canvas.clear(background);
         if let Some(ref tab) = self.tab {
-            self.canvas.paint(&tab.page.commands, &self.fonts, self.scroll_y, TOOLBAR_HEIGHT);
+            self.canvas.paint(&tab.page.content.commands, &self.fonts, self.scroll_y, TOOLBAR_HEIGHT);
+            self.canvas.paint(&tab.page.fixed.commands, &self.fonts, 0.0, TOOLBAR_HEIGHT);
         }
         let chrome = self.chrome();
         self.canvas.paint(&chrome, &self.fonts, 0.0, 0.0);
@@ -443,11 +451,12 @@ fn text(x: f32, baseline: f32, content: String, font: FontSpec, color: Color) ->
 pub fn screenshot(address: &str, path: &str) -> Result<(), String> {
     let url = try!(Url::parse(address));
     let fonts = Fonts::new();
-    let tab = try!(Tab::load(&url, &fonts, WIDTH as f32));
+    let tab = try!(Tab::load(&url, &fonts, WIDTH as f32, HEIGHT as f32));
     let height = min(max(tab.page.height.ceil() as usize, 1), HEIGHT * 8);
     let mut canvas = Canvas::new(WIDTH, height);
     canvas.clear(tab.page.background);
-    canvas.paint(&tab.page.commands, &fonts, 0.0, 0.0);
+    canvas.paint(&tab.page.content.commands, &fonts, 0.0, 0.0);
+    canvas.paint(&tab.page.fixed.commands, &fonts, 0.0, 0.0);
     write_ppm(&canvas, path).map_err(|e| format!("cannot write {}: {}", path, e))
 }
 
