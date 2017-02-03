@@ -274,7 +274,7 @@ impl<'f> Engine<'f> {
         };
         let x = match (inset.left, inset.right) {
             (Size::Auto, Size::Auto) => static_x,
-            (Size::Auto, right) => containing.x + containing.width - resolve(right),
+            (Size::Auto, right) => containing.x + containing.width - resolve(right) - available,
             (left, _) => containing.x + resolve(left),
         };
         let saved = mem::replace(&mut self.layer, Layer::default());
