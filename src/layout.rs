@@ -6,7 +6,7 @@ use css::Color;
 use dom::{Element, NodeKind};
 use font::{Fonts, FontSpec};
 use paint::Command;
-use style::{Align, ComputedStyle, Display, Position, Size, StyledNode};
+use style::{Align, Clear, ComputedStyle, Display, Float, Position, Size, StyledNode};
 
 const MARKER_GAP: f32 = 6.0;
 const FIELD_WIDTH: f32 = 150.0;
@@ -58,6 +58,21 @@ impl Layer {
 }
 
 #[derive(Clone, Copy)]
+struct FloatBox {
+    side: Float,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl FloatBox {
+    fn spans(&self, y: f32) -> bool {
+        self.top <= y && y < self.bottom
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ContainingBlock {
     x: f32,
     y: f32,
@@ -81,8 +96,10 @@ pub fn layout(root: &StyledNode, fonts: &Fonts, viewport_width: f32, viewport_he
         first_baseline: None,
         viewport: viewport,
         positioned: vec![viewport],
+        floats: Vec::new(),
     };
-    let height = engine.block(root, 0.0, 0.0, viewport_width, 0);
+    let flow_height = engine.block(root, 0.0, 0.0, viewport_width, 0);
+    let height = engine.floats.iter().fold(flow_height, |tallest, float| tallest.max(float.bottom));
     let mut content = engine.layer;
     content.commands.extend(engine.overlay.commands);
     content.links.extend(engine.overlay.links);
@@ -114,6 +131,7 @@ fn is_block_level(node: &StyledNode) -> bool {
     match node.style.display {
         Display::None => false,
         _ if node.style.placement.is_out_of_flow() => true,
+        _ if node.style.placement.float != Float::None => true,
         Display::Block | Display::ListItem | Display::TableRow | Display::TableCell => true,
         Display::Inline => node.children.iter().any(is_block_level),
     }
@@ -142,6 +160,7 @@ struct Engine<'f> {
     first_baseline: Option<f32>,
     viewport: ContainingBlock,
     positioned: Vec<ContainingBlock>,
+    floats: Vec<FloatBox>,
 }
 
 impl<'f> Engine<'f> {
@@ -193,13 +212,19 @@ impl<'f> Engine<'f> {
             });
         }
 
+        let floats_before = self.floats.len();
         let outer_baseline = self.first_baseline.take();
         let flow_height = if style.display == Display::TableRow {
             self.row(node, content_x, content_y, width)
         } else {
             self.children(node, content_x, content_y, width)
         };
-        let content_height = flow_height.max(fixed_height(style.min_height)).max(fixed_height(style.height));
+        let mut content_height = flow_height.max(fixed_height(style.min_height)).max(fixed_height(style.height));
+        if style.placement.contains_floats {
+            for float in &self.floats[floats_before..] {
+                content_height = content_height.max(float.bottom - content_y);
+            }
+        }
         if establishes_containing_block {
             self.positioned.pop();
         }
@@ -241,6 +266,11 @@ impl<'f> Engine<'f> {
                     self.out_of_flow(child, x, cursor);
                     continue;
                 }
+                cursor = cursor.max(self.clearance(child.style.placement.clear));
+                if child.style.placement.float != Float::None {
+                    self.place_float(child, x, cursor, width);
+                    continue;
+                }
                 if child.style.display == Display::ListItem {
                     list_index += 1;
                 }
@@ -256,6 +286,63 @@ impl<'f> Engine<'f> {
         }
         cursor += self.inline(&inline_items, x, cursor, width, node.style.text_align);
         cursor - y
+    }
+
+    fn place_float(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) {
+        let style = &node.style;
+        let fit = match style.width {
+            Size::Auto => (self.preferred_width(node) + horizontal_chrome(style, width)).min(width),
+            size => style.resolve(size, width) + horizontal_chrome(style, width),
+        };
+        let mut top = y;
+        let (mut left, mut right) = self.float_edges(top, x, x + width);
+        while right - left < fit {
+            let next = self.floats.iter().filter(|float| float.spans(top)).map(|float| float.bottom).fold(None, min_of);
+            match next {
+                Some(bottom) => top = bottom,
+                None => break,
+            }
+            let edges = self.float_edges(top, x, x + width);
+            left = edges.0;
+            right = edges.1;
+        }
+        let box_x = if style.placement.float == Float::Left { left } else { right - fit };
+        let saved = mem::replace(&mut self.layer, Layer::default());
+        let height = self.block(node, box_x, top, fit, 0);
+        let placed = mem::replace(&mut self.layer, saved);
+        self.overlay.commands.extend(placed.commands);
+        self.overlay.links.extend(placed.links);
+        self.floats.push(FloatBox {
+            side: style.placement.float,
+            left: box_x,
+            right: box_x + fit,
+            top: top,
+            bottom: top + height,
+        });
+    }
+
+    fn float_edges(&self, y: f32, left: f32, right: f32) -> (f32, f32) {
+        let mut edges = (left, right);
+        for float in self.floats.iter().filter(|float| float.spans(y) && float.side == Float::Left) {
+            if float.right > left && float.left < right {
+                edges.0 = edges.0.max(float.right);
+            }
+        }
+        edges
+    }
+
+    fn clearance(&self, clear: Clear) -> f32 {
+        self.floats
+            .iter()
+            .filter(|float| {
+                match clear {
+                    Clear::Both => true,
+                    Clear::Left => float.side == Float::Left,
+                    Clear::Right => float.side == Float::Right,
+                    Clear::None => false,
+                }
+            })
+            .fold(0.0, |lowest, float| lowest.max(float.bottom))
     }
 
     fn out_of_flow(&mut self, node: &StyledNode, static_x: f32, static_y: f32) {
@@ -385,16 +472,19 @@ impl<'f> Engine<'f> {
     }
 
     fn inline(&mut self, items: &[Item], x: f32, y: f32, width: f32, align: Align) -> f32 {
-        let mut lines: Vec<Vec<Fragment>> = Vec::new();
+        let mut cursor = y;
+        let (mut line_x, mut line_width) = self.line_box(cursor, x, width);
         let mut line: Vec<Fragment> = Vec::new();
-        let mut line_width = 0.0;
+        let mut used = 0.0;
         let mut pending_space: Option<&ComputedStyle> = None;
         for item in items {
             match *item {
                 Item::Break => {
-                    lines.push(line);
-                    line = Vec::new();
-                    line_width = 0.0;
+                    cursor += self.line(merge(mem::replace(&mut line, Vec::new())), line_x, cursor, line_width, align);
+                    let next = self.line_box(cursor, x, width);
+                    line_x = next.0;
+                    line_width = next.1;
+                    used = 0.0;
                     pending_space = None;
                 }
                 Item::Space(style) => {
@@ -411,11 +501,17 @@ impl<'f> Engine<'f> {
                     let word_width = if is_field { FIELD_WIDTH } else { self.measure(text, font) };
                     let space_width = pending_space.map_or(0.0, |space| self.measure(" ", font_spec(space)));
                     let wraps = !style.preformatted && !line.is_empty() &&
-                                line_width + space_width + word_width > width;
+                                used + space_width + word_width > line_width;
                     if wraps {
-                        lines.push(line);
-                        line = Vec::new();
-                        line_width = 0.0;
+                        cursor += self.line(merge(mem::replace(&mut line, Vec::new())),
+                                            line_x,
+                                            cursor,
+                                            line_width,
+                                            align);
+                        let next = self.line_box(cursor, x, width);
+                        line_x = next.0;
+                        line_width = next.1;
+                        used = 0.0;
                     } else if let Some(space_style) = pending_space {
                         line.push(Fragment {
                             text: " ".to_string(),
@@ -423,7 +519,7 @@ impl<'f> Engine<'f> {
                             style: space_style,
                             is_field: false,
                         });
-                        line_width += space_width;
+                        used += space_width;
                     }
                     pending_space = None;
                     line.push(Fragment {
@@ -432,18 +528,17 @@ impl<'f> Engine<'f> {
                         style: style,
                         is_field: is_field,
                     });
-                    line_width += word_width;
+                    used += word_width;
                 }
             }
         }
-        if !line.is_empty() {
-            lines.push(line);
-        }
-        let mut cursor = y;
-        for line in lines {
-            cursor += self.line(merge(line), x, cursor, width, align);
-        }
+        cursor += self.line(merge(line), line_x, cursor, line_width, align);
         cursor - y
+    }
+
+    fn line_box(&self, y: f32, x: f32, width: f32) -> (f32, f32) {
+        let (left, right) = self.float_edges(y, x, x + width);
+        (left, (right - left).max(0.0))
     }
 
     fn line(&mut self, fragments: Vec<Fragment>, x: f32, y: f32, width: f32, align: Align) -> f32 {
@@ -622,6 +717,10 @@ fn collect_text<'a>(text: &str, style: &'a ComputedStyle, items: &mut Vec<Item<'
             items.push(Item::Space(style));
         }
     }
+}
+
+fn min_of(lowest: Option<f32>, value: f32) -> Option<f32> {
+    Some(lowest.map_or(value, |current| current.min(value)))
 }
 
 fn fixed_height(size: Size) -> f32 {
