@@ -323,9 +323,14 @@ impl<'f> Engine<'f> {
 
     fn float_edges(&self, y: f32, left: f32, right: f32) -> (f32, f32) {
         let mut edges = (left, right);
-        for float in self.floats.iter().filter(|float| float.spans(y) && float.side == Float::Left) {
-            if float.right > left && float.left < right {
-                edges.0 = edges.0.max(float.right);
+        for float in self.floats.iter().filter(|float| float.spans(y)) {
+            if float.right <= left || float.left >= right {
+                continue;
+            }
+            match float.side {
+                Float::Left => edges.0 = edges.0.max(float.right),
+                Float::Right => edges.1 = edges.1.min(float.left),
+                Float::None => {}
             }
         }
         edges
