@@ -6,7 +6,7 @@ use css::Color;
 use dom::{Element, NodeKind};
 use font::{Fonts, FontSpec};
 use paint::Command;
-use style::{Align, Clear, ComputedStyle, Display, Float, Position, Size, StyledNode};
+use style::{Align, Clear, ComputedStyle, CrossAlign, Display, Float, Justify, Position, Size, StyledNode};
 
 const MARKER_GAP: f32 = 6.0;
 const FIELD_WIDTH: f32 = 150.0;
@@ -43,10 +43,15 @@ impl Layer {
     }
 
     fn translate_from(&mut self, mark: (usize, usize), dx: f32, dy: f32) {
-        for command in &mut self.commands[mark.0..] {
+        let end = self.mark();
+        self.translate_range(mark, end, dx, dy);
+    }
+
+    fn translate_range(&mut self, start: (usize, usize), end: (usize, usize), dx: f32, dy: f32) {
+        for command in &mut self.commands[start.0..end.0] {
             command.translate(dx, dy);
         }
-        for link in &mut self.links[mark.1..] {
+        for link in &mut self.links[start.1..end.1] {
             link.x += dx;
             link.y += dy;
         }
@@ -132,7 +137,8 @@ fn is_block_level(node: &StyledNode) -> bool {
         Display::None => false,
         _ if node.style.placement.is_out_of_flow() => true,
         _ if node.style.placement.float != Float::None => true,
-        Display::Block | Display::ListItem | Display::TableRow | Display::TableCell => true,
+        Display::Block | Display::ListItem | Display::TableRow | Display::TableCell | Display::Flex |
+        Display::InlineBlock => true,
         Display::Inline => node.children.iter().any(is_block_level),
     }
 }
@@ -142,6 +148,52 @@ enum Item<'a> {
     Space(&'a ComputedStyle),
     Field(String, &'a ComputedStyle),
     Break,
+}
+
+enum FlexItem<'a> {
+    Element(&'a StyledNode<'a>),
+    Text(Vec<Item<'a>>, &'a ComputedStyle),
+}
+
+impl<'a> FlexItem<'a> {
+    fn style(&self) -> &ComputedStyle {
+        match *self {
+            FlexItem::Element(node) => &node.style,
+            FlexItem::Text(_, style) => style,
+        }
+    }
+}
+
+fn flex_items<'a>(node: &'a StyledNode<'a>) -> Vec<FlexItem<'a>> {
+    let mut items = Vec::new();
+    let mut text = Vec::new();
+    for child in &node.children {
+        let style = &child.style;
+        if style.display == Display::None || style.placement.is_out_of_flow() {
+            continue;
+        }
+        match child.node.kind {
+            NodeKind::Element(_) => {
+                if text.iter().any(is_word) {
+                    items.push(FlexItem::Text(mem::replace(&mut text, Vec::new()), &node.style));
+                }
+                text.clear();
+                items.push(FlexItem::Element(child));
+            }
+            NodeKind::Text(_) => collect_inline(child, &mut text),
+        }
+    }
+    if text.iter().any(is_word) {
+        items.push(FlexItem::Text(text, &node.style));
+    }
+    items
+}
+
+fn is_word(item: &Item) -> bool {
+    match *item {
+        Item::Word(..) | Item::Field(..) => true,
+        Item::Space(_) | Item::Break => false,
+    }
 }
 
 struct Fragment<'a> {
@@ -214,11 +266,17 @@ impl<'f> Engine<'f> {
 
         let floats_before = self.floats.len();
         let outer_baseline = self.first_baseline.take();
-        let flow_height = if style.display == Display::TableRow {
-            self.row(node, content_x, content_y, width)
-        } else {
-            self.children(node, content_x, content_y, width)
+        let flow_height = match style.display {
+            Display::TableRow => self.row(node, content_x, content_y, width),
+            Display::Flex if style.flex.column => self.flex_column(node, content_x, content_y, width),
+            Display::Flex => self.flex_row(node, content_x, content_y, width),
+            _ => self.children(node, content_x, content_y, width),
         };
+        if style.display == Display::Flex {
+            for child in node.children.iter().filter(|child| child.style.placement.is_out_of_flow()) {
+                self.out_of_flow(child, content_x, content_y);
+            }
+        }
         let mut content_height = flow_height.max(fixed_height(style.min_height)).max(fixed_height(style.height));
         if style.placement.contains_floats {
             for float in &self.floats[floats_before..] {
@@ -286,6 +344,129 @@ impl<'f> Engine<'f> {
         }
         cursor += self.inline(&inline_items, x, cursor, width, node.style.text_align);
         cursor - y
+    }
+
+    fn flex_row(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) -> f32 {
+        let flex = node.style.flex;
+        let gap = node.style.resolve(flex.gap, width);
+        let items = flex_items(node);
+        let bases: Vec<f32> = items.iter().map(|item| self.flex_basis(item, width).min(width)).collect();
+        let mut cursor = y;
+        let mut start = 0;
+        while start < items.len() {
+            let mut end = start + 1;
+            let mut used = bases[start];
+            while end < items.len() && (!flex.wrap || used + gap + bases[end] <= width) {
+                used += gap + bases[end];
+                end += 1;
+            }
+            cursor += self.flex_line(&items[start..end], &bases[start..end], x, cursor, width, gap, flex.justify, flex.align);
+            if end < items.len() {
+                cursor += gap;
+            }
+            start = end;
+        }
+        cursor - y
+    }
+
+    fn flex_line(&mut self,
+                 items: &[FlexItem],
+                 bases: &[f32],
+                 x: f32,
+                 y: f32,
+                 width: f32,
+                 gap: f32,
+                 justify: Justify,
+                 align: CrossAlign)
+                 -> f32 {
+        let count = items.len() as f32;
+        let total_base = bases.iter().fold(0.0, |sum, base| sum + base);
+        let free = width - total_base - gap * count;
+        let total_grow = items.iter().fold(0.0, |sum, item| sum + item.style().flex.grow);
+        let sizes: Vec<f32> = bases.iter()
+            .zip(items)
+            .map(|(&base, item)| {
+                if free > 0.0 && total_grow > 0.0 {
+                    base + free * item.style().flex.grow / total_grow
+                } else if free < 0.0 && total_base > 0.0 {
+                    (base + free * base / total_base).max(0.0)
+                } else {
+                    base
+                }
+            })
+            .collect();
+        let leftover = if total_grow > 0.0 { 0.0 } else { free.max(0.0) };
+        let (mut item_x, spacing) = match justify {
+            Justify::Start => (x, gap),
+            Justify::Center => (x + leftover / 2.0, gap),
+            Justify::End => (x + leftover, gap),
+            Justify::SpaceBetween if count > 1.0 => (x, gap + leftover / (count - 1.0)),
+            Justify::SpaceBetween => (x, gap),
+            Justify::SpaceAround => (x + leftover / count / 2.0, gap + leftover / count),
+        };
+        let mut placed = Vec::new();
+        let mut line_height: f32 = 0.0;
+        for (item, &size) in items.iter().zip(&sizes) {
+            let start = self.layer.mark();
+            let height = self.flex_item(item, item_x, y, size);
+            placed.push((start, self.layer.mark(), height));
+            line_height = line_height.max(height);
+            item_x += size + spacing;
+        }
+        for &(start, end, height) in &placed {
+            let dy = match align {
+                CrossAlign::Center => (line_height - height) / 2.0,
+                CrossAlign::End => line_height - height,
+                CrossAlign::Start | CrossAlign::Stretch => 0.0,
+            };
+            if dy > 0.0 {
+                self.layer.translate_range(start, end, 0.0, dy);
+            }
+        }
+        line_height
+    }
+
+    fn flex_column(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) -> f32 {
+        let flex = node.style.flex;
+        let gap = node.style.resolve(flex.gap, width);
+        let mut cursor = y;
+        for (index, item) in flex_items(node).iter().enumerate() {
+            if index > 0 {
+                cursor += gap;
+            }
+            let item_width = match flex.align {
+                CrossAlign::Stretch => width,
+                _ => self.flex_basis(item, width).min(width),
+            };
+            let offset = match flex.align {
+                CrossAlign::Center => (width - item_width) / 2.0,
+                CrossAlign::End => width - item_width,
+                CrossAlign::Start | CrossAlign::Stretch => 0.0,
+            };
+            cursor += self.flex_item(item, x + offset, cursor, item_width);
+        }
+        cursor - y
+    }
+
+    fn flex_basis(&self, item: &FlexItem, width: f32) -> f32 {
+        match *item {
+            FlexItem::Text(ref items, _) => self.inline_width(items),
+            FlexItem::Element(node) => {
+                let style = &node.style;
+                let chrome = horizontal_chrome(style, width);
+                match (style.flex.basis, style.width) {
+                    (Size::Auto, Size::Auto) => self.preferred_width(node) + chrome,
+                    (Size::Auto, size) | (size, _) => style.resolve(size, width) + chrome,
+                }
+            }
+        }
+    }
+
+    fn flex_item(&mut self, item: &FlexItem, x: f32, y: f32, width: f32) -> f32 {
+        match *item {
+            FlexItem::Text(ref items, style) => self.inline(items, x, y, width, style.text_align),
+            FlexItem::Element(node) => self.block(node, x, y, width, 0),
+        }
     }
 
     fn place_float(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) {
@@ -429,6 +610,9 @@ impl<'f> Engine<'f> {
     }
 
     fn preferred_width(&self, node: &StyledNode) -> f32 {
+        if node.style.display == Display::Flex {
+            return self.preferred_flex_width(node);
+        }
         let mut items = Vec::new();
         let mut widest: f32 = 0.0;
         for child in &node.children {
@@ -438,7 +622,22 @@ impl<'f> Engine<'f> {
                 collect_inline(child, &mut items);
             }
         }
-        let inline_width = items.iter().fold(0.0, |sum, item| {
+        widest.max(self.inline_width(&items))
+    }
+
+    fn preferred_flex_width(&self, node: &StyledNode) -> f32 {
+        let flex = node.style.flex;
+        let gap = node.style.resolve(flex.gap, 0.0);
+        let bases: Vec<f32> = flex_items(node).iter().map(|item| self.flex_basis(item, 0.0)).collect();
+        if flex.column {
+            return bases.iter().fold(0.0, |widest, &base| widest.max(base));
+        }
+        let gaps = gap * (bases.len().saturating_sub(1)) as f32;
+        bases.iter().fold(gaps, |sum, base| sum + base)
+    }
+
+    fn inline_width(&self, items: &[Item]) -> f32 {
+        items.iter().fold(0.0, |sum, item| {
             sum +
             match *item {
                 Item::Word(ref text, style) => self.measure(text, font_spec(style)),
@@ -446,8 +645,7 @@ impl<'f> Engine<'f> {
                 Item::Field(..) => FIELD_WIDTH,
                 Item::Break => 0.0,
             }
-        });
-        widest.max(inline_width)
+        })
     }
 
     fn marker(&mut self,

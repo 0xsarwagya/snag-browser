@@ -11,7 +11,37 @@ pub enum Display {
     ListItem,
     TableRow,
     TableCell,
+    Flex,
+    InlineBlock,
     None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CrossAlign {
+    Stretch,
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Flex {
+    pub column: bool,
+    pub wrap: bool,
+    pub justify: Justify,
+    pub align: CrossAlign,
+    pub grow: f32,
+    pub basis: Size,
+    pub gap: Size,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +122,7 @@ pub struct ComputedStyle {
     pub height: Size,
     pub min_height: Size,
     pub placement: Placement,
+    pub flex: Flex,
     pub link: Option<String>,
 }
 
@@ -113,6 +144,20 @@ impl Edges {
 
     fn zero() -> Edges {
         Edges::uniform(Size::Px(0.0))
+    }
+}
+
+impl Flex {
+    fn initial() -> Flex {
+        Flex {
+            column: false,
+            wrap: false,
+            justify: Justify::Start,
+            align: CrossAlign::Stretch,
+            grow: 0.0,
+            basis: Size::Auto,
+            gap: Size::Px(0.0),
+        }
     }
 }
 
@@ -157,6 +202,7 @@ impl ComputedStyle {
             height: Size::Auto,
             min_height: Size::Auto,
             placement: Placement::normal_flow(),
+            flex: Flex::initial(),
             link: None,
         }
     }
@@ -529,6 +575,39 @@ fn apply(style: &mut ComputedStyle, declaration: &Declaration) {
             }
         }
         "overflow" | "overflow-x" | "overflow-y" => style.placement.contains_floats = *first != keyword("visible"),
+        "flex-direction" => style.flex.column = keyword_starts(first, "column"),
+        "flex-wrap" => style.flex.wrap = *first == keyword("wrap"),
+        "flex-flow" => {
+            style.flex.column = values.iter().any(|value| keyword_starts(value, "column"));
+            style.flex.wrap = values.contains(&keyword("wrap"));
+        }
+        "justify-content" => {
+            style.flex.justify = match *first {
+                Value::Keyword(ref keyword) if keyword == "center" => Justify::Center,
+                Value::Keyword(ref keyword) if keyword == "flex-end" || keyword == "end" => Justify::End,
+                Value::Keyword(ref keyword) if keyword == "space-between" => Justify::SpaceBetween,
+                Value::Keyword(ref keyword) if keyword == "space-around" || keyword == "space-evenly" => {
+                    Justify::SpaceAround
+                }
+                _ => Justify::Start,
+            }
+        }
+        "align-items" => {
+            style.flex.align = match *first {
+                Value::Keyword(ref keyword) if keyword == "center" => CrossAlign::Center,
+                Value::Keyword(ref keyword) if keyword == "flex-start" || keyword == "start" => CrossAlign::Start,
+                Value::Keyword(ref keyword) if keyword == "flex-end" || keyword == "end" => CrossAlign::End,
+                _ => CrossAlign::Stretch,
+            }
+        }
+        "flex-grow" => {
+            if let Value::Number(grow) = *first {
+                style.flex.grow = grow;
+            }
+        }
+        "flex-basis" => style.flex.basis = size_value(first, font_size),
+        "flex" => apply_flex_shorthand(style, values),
+        "gap" | "column-gap" | "grid-gap" => style.flex.gap = size_value(first, font_size),
         "height" => style.height = size_value(first, font_size),
         "min-height" => style.min_height = size_value(first, font_size),
         "width" => style.width = size_value(first, font_size),
@@ -543,6 +622,30 @@ fn apply(style: &mut ComputedStyle, declaration: &Declaration) {
             }
         }
         name => apply_side(style, name, first, values),
+    }
+}
+
+fn apply_flex_shorthand(style: &mut ComputedStyle, values: &[Value]) {
+    let font_size = style.font_size;
+    match values.first() {
+        Some(&Value::Keyword(ref keyword)) if keyword == "none" => style.flex.grow = 0.0,
+        Some(&Value::Keyword(ref keyword)) if keyword == "auto" => style.flex.grow = 1.0,
+        Some(&Value::Number(grow)) => {
+            style.flex.grow = grow;
+            style.flex.basis = match values.get(2).or(values.get(1)) {
+                Some(&Value::Number(_)) | None => Size::Px(0.0),
+                Some(basis) => size_value(basis, font_size),
+            };
+        }
+        Some(basis) => style.flex.basis = size_value(basis, font_size),
+        None => {}
+    }
+}
+
+fn keyword_starts(value: &Value, prefix: &str) -> bool {
+    match *value {
+        Value::Keyword(ref keyword) => keyword.starts_with(prefix),
+        _ => false,
     }
 }
 
@@ -625,11 +728,13 @@ fn display_value(value: &Value) -> Option<Display> {
     match *value {
         Value::Keyword(ref keyword) => {
             match &keyword[..] {
-                "block" | "flex" | "grid" | "table" | "flow-root" => Some(Display::Block),
+                "block" | "grid" | "table" | "flow-root" => Some(Display::Block),
+                "flex" | "inline-flex" => Some(Display::Flex),
+                "inline-block" => Some(Display::InlineBlock),
                 "table-row-group" | "table-header-group" | "table-footer-group" => Some(Display::Block),
                 "table-row" => Some(Display::TableRow),
                 "table-cell" => Some(Display::TableCell),
-                "inline" | "inline-block" | "inline-flex" => Some(Display::Inline),
+                "inline" => Some(Display::Inline),
                 "list-item" => Some(Display::ListItem),
                 "none" => Some(Display::None),
                 _ => None,
