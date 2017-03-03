@@ -381,7 +381,7 @@ impl<'f> Engine<'f> {
                  -> f32 {
         let count = items.len() as f32;
         let total_base = bases.iter().fold(0.0, |sum, base| sum + base);
-        let free = width - total_base - gap * count;
+        let free = width - total_base - gap * (count - 1.0);
         let total_grow = items.iter().fold(0.0, |sum, item| sum + item.style().flex.grow);
         let sizes: Vec<f32> = bases.iter()
             .zip(items)
