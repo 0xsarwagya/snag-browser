@@ -137,8 +137,8 @@ fn is_block_level(node: &StyledNode) -> bool {
         Display::None => false,
         _ if node.style.placement.is_out_of_flow() => true,
         _ if node.style.placement.float != Float::None => true,
-        Display::Block | Display::ListItem | Display::TableRow | Display::TableCell | Display::Flex |
-        Display::InlineBlock => true,
+        Display::Block | Display::ListItem | Display::TableRow | Display::TableCell | Display::Flex => true,
+        Display::InlineBlock => false,
         Display::Inline => node.children.iter().any(is_block_level),
     }
 }
@@ -147,6 +147,7 @@ enum Item<'a> {
     Word(String, &'a ComputedStyle),
     Space(&'a ComputedStyle),
     Field(String, &'a ComputedStyle),
+    Block(&'a StyledNode<'a>),
     Break,
 }
 
@@ -191,16 +192,32 @@ fn flex_items<'a>(node: &'a StyledNode<'a>) -> Vec<FlexItem<'a>> {
 
 fn is_word(item: &Item) -> bool {
     match *item {
-        Item::Word(..) | Item::Field(..) => true,
+        Item::Word(..) | Item::Field(..) | Item::Block(_) => true,
         Item::Space(_) | Item::Break => false,
     }
+}
+
+#[derive(Clone, Copy)]
+enum FragmentKind<'a> {
+    Text,
+    Field,
+    Block(&'a StyledNode<'a>),
 }
 
 struct Fragment<'a> {
     text: String,
     width: f32,
     style: &'a ComputedStyle,
-    is_field: bool,
+    kind: FragmentKind<'a>,
+}
+
+impl<'a> Fragment<'a> {
+    fn is_text(&self) -> bool {
+        match self.kind {
+            FragmentKind::Text => true,
+            _ => false,
+        }
+    }
 }
 
 struct Engine<'f> {
@@ -625,6 +642,16 @@ impl<'f> Engine<'f> {
         widest.max(self.inline_width(&items))
     }
 
+    fn inline_block_width(&self, node: &StyledNode, width: f32) -> f32 {
+        let style = &node.style;
+        let chrome = horizontal_chrome(style, width);
+        let content = match style.width {
+            Size::Auto => self.preferred_width(node),
+            size => style.resolve(size, width),
+        };
+        (content + chrome).min(width)
+    }
+
     fn preferred_flex_width(&self, node: &StyledNode) -> f32 {
         let flex = node.style.flex;
         let gap = node.style.resolve(flex.gap, 0.0);
@@ -643,6 +670,7 @@ impl<'f> Engine<'f> {
                 Item::Word(ref text, style) => self.measure(text, font_spec(style)),
                 Item::Space(style) => self.measure(" ", font_spec(style)),
                 Item::Field(..) => FIELD_WIDTH,
+                Item::Block(node) => self.preferred_width(node) + horizontal_chrome(&node.style, 0.0),
                 Item::Break => 0.0,
             }
         })
@@ -695,16 +723,21 @@ impl<'f> Engine<'f> {
                         pending_space = Some(style);
                     }
                 }
-                Item::Word(ref text, style) | Item::Field(ref text, style) => {
-                    let is_field = match *item {
-                        Item::Field(..) => true,
-                        _ => false,
+                Item::Word(..) | Item::Field(..) | Item::Block(..) => {
+                    let (text, style, kind) = match *item {
+                        Item::Word(ref text, style) => (text.clone(), style, FragmentKind::Text),
+                        Item::Field(ref text, style) => (text.clone(), style, FragmentKind::Field),
+                        Item::Block(node) => (String::new(), &node.style, FragmentKind::Block(node)),
+                        _ => unreachable!(),
                     };
-                    let font = font_spec(style);
-                    let word_width = if is_field { FIELD_WIDTH } else { self.measure(text, font) };
+                    let item_width = match kind {
+                        FragmentKind::Text => self.measure(&text, font_spec(style)),
+                        FragmentKind::Field => FIELD_WIDTH,
+                        FragmentKind::Block(node) => self.inline_block_width(node, width),
+                    };
                     let space_width = pending_space.map_or(0.0, |space| self.measure(" ", font_spec(space)));
                     let wraps = !style.preformatted && !line.is_empty() &&
-                                used + space_width + word_width > line_width;
+                                used + space_width + item_width > line_width;
                     if wraps {
                         cursor += self.line(merge(mem::replace(&mut line, Vec::new())),
                                             line_x,
@@ -720,18 +753,18 @@ impl<'f> Engine<'f> {
                             text: " ".to_string(),
                             width: space_width,
                             style: space_style,
-                            is_field: false,
+                            kind: FragmentKind::Text,
                         });
                         used += space_width;
                     }
                     pending_space = None;
                     line.push(Fragment {
-                        text: text.clone(),
-                        width: word_width,
+                        text: text,
+                        width: item_width,
                         style: style,
-                        is_field: is_field,
+                        kind: kind,
                     });
-                    used += word_width;
+                    used += item_width;
                 }
             }
         }
@@ -751,13 +784,26 @@ impl<'f> Engine<'f> {
         let mut ascent: f32 = 0.0;
         let mut descent: f32 = 0.0;
         let mut height: f32 = 0.0;
+        let mut blocks = Vec::new();
         for fragment in &fragments {
+            if let FragmentKind::Block(node) = fragment.kind {
+                let saved = mem::replace(&mut self.layer, Layer::default());
+                let outer_baseline = self.first_baseline.take();
+                let block_height = self.block(node, 0.0, 0.0, fragment.width, 0);
+                let inner_baseline = self.first_baseline.unwrap_or(block_height);
+                self.first_baseline = outer_baseline;
+                blocks.push((mem::replace(&mut self.layer, saved), inner_baseline));
+                ascent = ascent.max(inner_baseline);
+                descent = descent.max(block_height - inner_baseline);
+                continue;
+            }
             let metrics = self.fonts.metrics(font_spec(fragment.style));
             ascent = ascent.max(metrics.ascent);
             descent = descent.max(metrics.descent);
             height = height.max(fragment.style.font_size * fragment.style.line_height);
         }
         height = height.max(ascent + descent);
+        let mut blocks = blocks.into_iter();
         let baseline = y + (height - ascent - descent) / 2.0 + ascent;
         if self.first_baseline.is_none() {
             self.first_baseline = Some(baseline);
@@ -770,10 +816,21 @@ impl<'f> Engine<'f> {
         };
         for fragment in fragments {
             let style = fragment.style;
-            if fragment.is_field {
-                self.field(&fragment, cursor, y, height, baseline);
-                cursor += fragment.width;
-                continue;
+            match fragment.kind {
+                FragmentKind::Field => {
+                    self.field(&fragment, cursor, y, height, baseline);
+                    cursor += fragment.width;
+                    continue;
+                }
+                FragmentKind::Block(_) => {
+                    let (mut placed, inner_baseline) = blocks.next().unwrap();
+                    placed.translate_from((0, 0), cursor, baseline - inner_baseline);
+                    self.layer.commands.extend(placed.commands);
+                    self.layer.links.extend(placed.links);
+                    cursor += fragment.width;
+                    continue;
+                }
+                FragmentKind::Text => {}
             }
             if !style.background.is_transparent() {
                 self.layer.commands.push(rect(cursor, y, fragment.width, height, style.background));
@@ -834,7 +891,7 @@ fn merge(fragments: Vec<Fragment>) -> Vec<Fragment> {
     let mut merged: Vec<Fragment> = Vec::new();
     for fragment in fragments {
         let same_style = merged.last().map_or(false, |last| {
-            !last.is_field && !fragment.is_field && same_run(last.style, fragment.style)
+            last.is_text() && fragment.is_text() && same_run(last.style, fragment.style)
         });
         if same_style {
             let last = merged.last_mut().unwrap();
@@ -852,7 +909,11 @@ fn same_run(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     a.background == b.background && a.link == b.link
 }
 
-fn collect_inline<'a>(node: &'a StyledNode, items: &mut Vec<Item<'a>>) {
+fn collect_inline<'a>(node: &'a StyledNode<'a>, items: &mut Vec<Item<'a>>) {
+    if node.style.display == Display::InlineBlock {
+        items.push(Item::Block(node));
+        return;
+    }
     match node.node.kind {
         NodeKind::Text(ref text) => collect_text(text, &node.style, items),
         NodeKind::Element(ref element) => {
