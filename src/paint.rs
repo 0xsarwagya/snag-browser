@@ -1,5 +1,8 @@
+use std::rc::Rc;
+
 use css::Color;
 use font::{Fonts, FontSpec, Surface};
+use image::Image;
 
 pub enum Command {
     Rect {
@@ -16,6 +19,13 @@ pub enum Command {
         font: FontSpec,
         color: Color,
     },
+    Image {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        image: Rc<Image>,
+    },
 }
 
 impl Command {
@@ -28,6 +38,10 @@ impl Command {
             Command::Text { ref mut x, ref mut baseline, .. } => {
                 *x += dx;
                 *baseline += dy;
+            }
+            Command::Image { ref mut x, ref mut y, .. } => {
+                *x += dx;
+                *y += dy;
             }
         }
     }
@@ -86,6 +100,11 @@ impl Canvas {
                     let screen_baseline = baseline - scroll_y + top;
                     if screen_baseline >= top && screen_baseline - font.size() <= height as f32 {
                         fonts.draw(&surface, text, x, screen_baseline, font, (color.r, color.g, color.b));
+                    }
+                }
+                Command::Image { x, y, width: w, height: h, ref image } => {
+                    if y + h >= scroll_y && y <= visible_bottom {
+                        image.draw(&surface, x, y - scroll_y + top, w, h);
                     }
                 }
             }

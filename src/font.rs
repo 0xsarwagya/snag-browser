@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::os::raw::c_void;
 use std::ptr;
 
-type CFTypeRef = *const c_void;
+pub type CFTypeRef = *const c_void;
 type CFIndex = isize;
 type CGFloat = f64;
 
@@ -210,6 +210,14 @@ impl Surface {
                 height: height,
             }
         }
+    }
+
+    pub fn context(&self) -> CFTypeRef {
+        self.context
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
     }
 }
 

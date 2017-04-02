@@ -1028,7 +1028,7 @@ fn rect(x: f32, y: f32, width: f32, height: f32, color: Color) -> Command {
 
 fn has_area(command: &Command) -> bool {
     match *command {
-        Command::Rect { width, height, .. } => width > 0.0 && height > 0.0,
+        Command::Rect { width, height, .. } | Command::Image { width, height, .. } => width > 0.0 && height > 0.0,
         Command::Text { .. } => true,
     }
 }
