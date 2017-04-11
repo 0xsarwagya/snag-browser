@@ -89,13 +89,6 @@ pub struct Images {
 }
 
 impl Images {
-    pub fn none(base: &Url) -> Images {
-        Images {
-            base: base.clone(),
-            loaded: HashMap::new(),
-        }
-    }
-
     pub fn fetch_all(document: &Node, base: &Url) -> Images {
         let mut sources = Vec::new();
         collect_sources(document, base, &mut sources);

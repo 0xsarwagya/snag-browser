@@ -1,9 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem;
+use std::rc::Rc;
 
 use css::Color;
 use dom::{Element, NodeKind};
+use image::{Image, Images};
 use font::{Fonts, FontSpec};
 use paint::Command;
 use style::{Align, Clear, ComputedStyle, CrossAlign, Display, Float, Justify, Position, Size, StyledNode};
@@ -85,7 +87,7 @@ struct ContainingBlock {
     height: Option<f32>,
 }
 
-pub fn layout(root: &StyledNode, fonts: &Fonts, viewport_width: f32, viewport_height: f32) -> Page {
+pub fn layout(root: &StyledNode, fonts: &Fonts, images: &Images, viewport_width: f32, viewport_height: f32) -> Page {
     let viewport = ContainingBlock {
         x: 0.0,
         y: 0.0,
@@ -94,6 +96,7 @@ pub fn layout(root: &StyledNode, fonts: &Fonts, viewport_width: f32, viewport_he
     };
     let mut engine = Engine {
         fonts: fonts,
+        images: images,
         widths: RefCell::new(HashMap::new()),
         layer: Layer::default(),
         overlay: Layer::default(),
@@ -148,6 +151,7 @@ enum Item<'a> {
     Space(&'a ComputedStyle),
     Field(String, &'a ComputedStyle),
     Block(&'a StyledNode<'a>),
+    Image(&'a StyledNode<'a>),
     Break,
 }
 
@@ -192,7 +196,7 @@ fn flex_items<'a>(node: &'a StyledNode<'a>) -> Vec<FlexItem<'a>> {
 
 fn is_word(item: &Item) -> bool {
     match *item {
-        Item::Word(..) | Item::Field(..) | Item::Block(_) => true,
+        Item::Word(..) | Item::Field(..) | Item::Block(_) | Item::Image(_) => true,
         Item::Space(_) | Item::Break => false,
     }
 }
@@ -202,6 +206,7 @@ enum FragmentKind<'a> {
     Text,
     Field,
     Block(&'a StyledNode<'a>),
+    Image(&'a StyledNode<'a>),
 }
 
 struct Fragment<'a> {
@@ -222,6 +227,7 @@ impl<'a> Fragment<'a> {
 
 struct Engine<'f> {
     fonts: &'f Fonts,
+    images: &'f Images,
     widths: RefCell<HashMap<(String, FontSpec), f32>>,
     layer: Layer,
     overlay: Layer,
@@ -642,6 +648,53 @@ impl<'f> Engine<'f> {
         widest.max(self.inline_width(&items))
     }
 
+    fn image_box(&self, node: &StyledNode, containing_width: f32) -> Option<(Rc<Image>, f32, f32)> {
+        let element = match node.node.kind {
+            NodeKind::Element(ref element) => element,
+            NodeKind::Text(_) => return None,
+        };
+        let image = match element.attributes.get("src").and_then(|source| self.images.get(source)) {
+            Some(image) => image,
+            None => return None,
+        };
+        let style = &node.style;
+        let declared_width = match style.width {
+            Size::Auto => None,
+            size => Some(style.resolve(size, containing_width)),
+        };
+        let declared_height = match style.height {
+            Size::Px(px) => Some(px),
+            _ => element.attributes.get("height").and_then(|height| height.trim().parse::<f32>().ok()),
+        };
+        let ratio = if image.width > 0.0 { image.height / image.width } else { 1.0 };
+        let (width, height) = match (declared_width, declared_height) {
+            (Some(width), Some(height)) => (width, height),
+            (Some(width), None) => (width, width * ratio),
+            (None, Some(height)) => (height / ratio, height),
+            (None, None) => (image.width, image.height),
+        };
+        Some((image, width, height))
+    }
+
+    fn image(&mut self, fragment: &Fragment, image: Rc<Image>, x: f32, y: f32, width: f32, height: f32) {
+        if let Some(ref href) = fragment.style.link {
+            self.layer.links.push(LinkArea {
+                x: x,
+                y: y,
+                width: width,
+                height: height,
+                href: href.clone(),
+            });
+        }
+        self.layer.commands.push(Command::Image {
+            x: x,
+            y: y,
+            width: width,
+            height: height,
+            image: image,
+        });
+    }
+
     fn inline_block_width(&self, node: &StyledNode, width: f32) -> f32 {
         let style = &node.style;
         let chrome = horizontal_chrome(style, width);
@@ -671,6 +724,7 @@ impl<'f> Engine<'f> {
                 Item::Space(style) => self.measure(" ", font_spec(style)),
                 Item::Field(..) => FIELD_WIDTH,
                 Item::Block(node) => self.preferred_width(node) + horizontal_chrome(&node.style, 0.0),
+                Item::Image(node) => self.image_box(node, 0.0).map_or(0.0, |(_, width, _)| width),
                 Item::Break => 0.0,
             }
         })
@@ -723,17 +777,27 @@ impl<'f> Engine<'f> {
                         pending_space = Some(style);
                     }
                 }
-                Item::Word(..) | Item::Field(..) | Item::Block(..) => {
+                Item::Word(..) | Item::Field(..) | Item::Block(..) | Item::Image(..) => {
                     let (text, style, kind) = match *item {
                         Item::Word(ref text, style) => (text.clone(), style, FragmentKind::Text),
                         Item::Field(ref text, style) => (text.clone(), style, FragmentKind::Field),
                         Item::Block(node) => (String::new(), &node.style, FragmentKind::Block(node)),
+                        Item::Image(node) if self.image_box(node, width).is_some() => {
+                            (String::new(), &node.style, FragmentKind::Image(node))
+                        }
+                        Item::Image(node) => {
+                            match alt_text(node) {
+                                Some(alt) => (alt, &node.style, FragmentKind::Text),
+                                None => continue,
+                            }
+                        }
                         _ => unreachable!(),
                     };
                     let item_width = match kind {
                         FragmentKind::Text => self.measure(&text, font_spec(style)),
                         FragmentKind::Field => FIELD_WIDTH,
                         FragmentKind::Block(node) => self.inline_block_width(node, width),
+                        FragmentKind::Image(node) => self.image_box(node, width).map_or(0.0, |(_, width, _)| width),
                     };
                     let space_width = pending_space.map_or(0.0, |space| self.measure(" ", font_spec(space)));
                     let wraps = !style.preformatted && !line.is_empty() &&
@@ -786,6 +850,11 @@ impl<'f> Engine<'f> {
         let mut height: f32 = 0.0;
         let mut blocks = Vec::new();
         for fragment in &fragments {
+            if let FragmentKind::Image(node) = fragment.kind {
+                let image_height = self.image_box(node, width).map_or(0.0, |(_, _, height)| height);
+                ascent = ascent.max(image_height);
+                continue;
+            }
             if let FragmentKind::Block(node) = fragment.kind {
                 let saved = mem::replace(&mut self.layer, Layer::default());
                 let outer_baseline = self.first_baseline.take();
@@ -819,6 +888,13 @@ impl<'f> Engine<'f> {
             match fragment.kind {
                 FragmentKind::Field => {
                     self.field(&fragment, cursor, y, height, baseline);
+                    cursor += fragment.width;
+                    continue;
+                }
+                FragmentKind::Image(node) => {
+                    if let Some((image, image_width, image_height)) = self.image_box(node, width) {
+                        self.image(&fragment, image, cursor, baseline - image_height, image_width, image_height);
+                    }
                     cursor += fragment.width;
                     continue;
                 }
@@ -919,13 +995,7 @@ fn collect_inline<'a>(node: &'a StyledNode<'a>, items: &mut Vec<Item<'a>>) {
         NodeKind::Element(ref element) => {
             match &element.tag[..] {
                 "br" => items.push(Item::Break),
-                "img" => {
-                    if let Some(alt) = element.attributes.get("alt") {
-                        if !alt.trim().is_empty() {
-                            items.push(Item::Word(format!("[{}]", alt.trim()), &node.style));
-                        }
-                    }
-                }
+                "img" => items.push(Item::Image(node)),
                 "input" => collect_input(element, &node.style, items),
                 _ => {
                     for child in &node.children {
@@ -980,6 +1050,18 @@ fn collect_text<'a>(text: &str, style: &'a ComputedStyle, items: &mut Vec<Item<'
         if words.peek().is_some() || text.ends_with(|c: char| c.is_whitespace()) {
             items.push(Item::Space(style));
         }
+    }
+}
+
+fn alt_text(node: &StyledNode) -> Option<String> {
+    match node.node.kind {
+        NodeKind::Element(ref element) => {
+            element.attributes
+                .get("alt")
+                .map(|alt| alt.trim())
+                .and_then(|alt| if alt.is_empty() { None } else { Some(format!("[{}]", alt)) })
+        }
+        NodeKind::Text(_) => None,
     }
 }
 

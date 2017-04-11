@@ -12,6 +12,7 @@ use css::{self, Color, Stylesheet};
 use dom::{Node, NodeKind};
 use font::{Fonts, FontSpec};
 use html;
+use image::Images;
 use layout::{self, Page};
 use net;
 use paint::{Canvas, Command};
@@ -32,6 +33,7 @@ pub struct Tab {
     pub title: String,
     document: Node,
     styler: Styler,
+    images: Images,
     pub page: Page,
 }
 
@@ -44,22 +46,24 @@ impl Tab {
             .map(|title| title.text_content().trim().to_string())
             .unwrap_or(response.url.to_string());
         let styler = Styler::new(sheets);
+        let images = Images::fetch_all(&document, &response.url);
         let page = {
             let styled = styler.style(&document);
-            layout::layout(&styled, fonts, width, height)
+            layout::layout(&styled, fonts, &images, width, height)
         };
         Ok(Tab {
             url: response.url,
             title: title,
             document: document,
             styler: styler,
+            images: images,
             page: page,
         })
     }
 
     pub fn relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
         let styled = self.styler.style(&self.document);
-        self.page = layout::layout(&styled, fonts, width, height);
+        self.page = layout::layout(&styled, fonts, &self.images, width, height);
     }
 }
 
