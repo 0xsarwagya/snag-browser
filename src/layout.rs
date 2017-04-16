@@ -673,6 +673,13 @@ impl<'f> Engine<'f> {
             (None, Some(height)) => (height / ratio, height),
             (None, None) => (image.width, image.height),
         };
+        let max_width = match style.max_width {
+            Size::Auto => width,
+            size => style.resolve(size, containing_width),
+        };
+        if width > max_width && max_width > 0.0 {
+            return Some((image, max_width, height * max_width / width));
+        }
         Some((image, width, height))
     }
 
