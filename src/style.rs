@@ -123,6 +123,7 @@ pub struct ComputedStyle {
     pub min_height: Size,
     pub placement: Placement,
     pub flex: Flex,
+    pub is_visible: bool,
     pub link: Option<String>,
 }
 
@@ -203,6 +204,7 @@ impl ComputedStyle {
             min_height: Size::Auto,
             placement: Placement::normal_flow(),
             flex: Flex::initial(),
+            is_visible: true,
             link: None,
         }
     }
@@ -222,6 +224,7 @@ impl ComputedStyle {
         child.list_marker = self.list_marker;
         child.ordered_list = self.ordered_list;
         child.border_color = self.color;
+        child.is_visible = self.is_visible;
         child.link = self.link.clone();
         child
     }
@@ -608,6 +611,12 @@ fn apply(style: &mut ComputedStyle, declaration: &Declaration) {
         "flex-basis" => style.flex.basis = size_value(first, font_size),
         "flex" => apply_flex_shorthand(style, values),
         "gap" | "column-gap" | "grid-gap" => style.flex.gap = size_value(first, font_size),
+        "visibility" => style.is_visible = *first == keyword("visible"),
+        "opacity" => {
+            if let Value::Number(opacity) = *first {
+                style.is_visible = opacity > 0.0;
+            }
+        }
         "height" => style.height = size_value(first, font_size),
         "min-height" => style.min_height = size_value(first, font_size),
         "width" => style.width = size_value(first, font_size),

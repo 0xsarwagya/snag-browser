@@ -241,6 +241,7 @@ struct Engine<'f> {
 impl<'f> Engine<'f> {
     fn block(&mut self, node: &StyledNode, x: f32, y: f32, containing_width: f32, list_index: usize) -> f32 {
         let style = &node.style;
+        let start = self.layer.mark();
         let resolve = |size: Size| style.resolve(size, containing_width);
         let border_left = resolve(style.border.left);
         let border_right = resolve(style.border.right);
@@ -328,6 +329,10 @@ impl<'f> Engine<'f> {
         decorations.push(rect(box_x + box_width - border_right, box_y, border_right, box_height, color));
         for (offset, decoration) in decorations.into_iter().filter(has_area).enumerate() {
             self.layer.commands.insert(background_index + offset, decoration);
+        }
+        if !style.is_visible {
+            self.layer.commands.truncate(start.0);
+            self.layer.links.truncate(start.1);
         }
         margin_top + box_height + margin_bottom
     }
