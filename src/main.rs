@@ -7,6 +7,7 @@ mod dom;
 mod font;
 mod html;
 mod image;
+mod js;
 mod layout;
 mod net;
 mod paint;

@@ -1,0 +1,144 @@
+use std::io::{self, Write};
+use std::os::raw::c_void;
+use std::ptr;
+use std::slice;
+
+type JSContextRef = *const c_void;
+type JSObjectRef = *const c_void;
+type JSValueRef = *const c_void;
+type JSStringRef = *const c_void;
+type JSCallback = extern "C" fn(JSContextRef, JSObjectRef, JSObjectRef, usize, *const JSValueRef, *mut JSValueRef)
+                                -> JSValueRef;
+
+#[link(name = "JavaScriptCore", kind = "framework")]
+extern "C" {
+    fn JSGlobalContextCreate(global_class: *const c_void) -> JSContextRef;
+    fn JSGlobalContextRelease(context: JSContextRef);
+    fn JSContextGetGlobalObject(context: JSContextRef) -> JSObjectRef;
+    fn JSStringCreateWithCharacters(characters: *const u16, length: usize) -> JSStringRef;
+    fn JSStringGetLength(string: JSStringRef) -> usize;
+    fn JSStringGetCharactersPtr(string: JSStringRef) -> *const u16;
+    fn JSStringRelease(string: JSStringRef);
+    fn JSEvaluateScript(context: JSContextRef,
+                        script: JSStringRef,
+                        this_object: JSObjectRef,
+                        source_url: JSStringRef,
+                        starting_line: i32,
+                        exception: *mut JSValueRef)
+                        -> JSValueRef;
+    fn JSValueToStringCopy(context: JSContextRef, value: JSValueRef, exception: *mut JSValueRef) -> JSStringRef;
+    fn JSValueMakeUndefined(context: JSContextRef) -> JSValueRef;
+    fn JSObjectMakeFunctionWithCallback(context: JSContextRef, name: JSStringRef, callback: JSCallback) -> JSObjectRef;
+    fn JSObjectSetProperty(context: JSContextRef,
+                           object: JSObjectRef,
+                           name: JSStringRef,
+                           value: JSValueRef,
+                           attributes: u32,
+                           exception: *mut JSValueRef);
+}
+
+pub struct Runtime {
+    context: JSContextRef,
+}
+
+impl Runtime {
+    pub fn new() -> Runtime {
+        let runtime = Runtime { context: unsafe { JSGlobalContextCreate(ptr::null()) } };
+        runtime.define("__snagLog", log);
+        runtime
+    }
+
+    pub fn evaluate(&self, source: &str, source_url: &str) -> Result<String, String> {
+        unsafe {
+            let script = JsString::new(source);
+            let url = JsString::new(source_url);
+            let mut exception = ptr::null();
+            let result = JSEvaluateScript(self.context, script.0, ptr::null(), url.0, 1, &mut exception);
+            if !exception.is_null() {
+                return Err(value_to_string(self.context, exception));
+            }
+            Ok(value_to_string(self.context, result))
+        }
+    }
+
+    fn define(&self, name: &str, callback: JSCallback) {
+        unsafe {
+            let name = JsString::new(name);
+            let function = JSObjectMakeFunctionWithCallback(self.context, name.0, callback);
+            let global = JSContextGetGlobalObject(self.context);
+            JSObjectSetProperty(self.context, global, name.0, function, 0, ptr::null_mut());
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        unsafe { JSGlobalContextRelease(self.context) };
+    }
+}
+
+struct JsString(JSStringRef);
+
+impl JsString {
+    fn new(text: &str) -> JsString {
+        let characters: Vec<u16> = text.encode_utf16().collect();
+        JsString(unsafe { JSStringCreateWithCharacters(characters.as_ptr(), characters.len()) })
+    }
+
+    fn to_string(&self) -> String {
+        unsafe {
+            let length = JSStringGetLength(self.0);
+            String::from_utf16_lossy(slice::from_raw_parts(JSStringGetCharactersPtr(self.0), length))
+        }
+    }
+}
+
+impl Drop for JsString {
+    fn drop(&mut self) {
+        unsafe { JSStringRelease(self.0) };
+    }
+}
+
+unsafe fn value_to_string(context: JSContextRef, value: JSValueRef) -> String {
+    let string = JSValueToStringCopy(context, value, ptr::null_mut());
+    if string.is_null() {
+        return String::new();
+    }
+    JsString(string).to_string()
+}
+
+unsafe fn arguments(context: JSContextRef, count: usize, values: *const JSValueRef) -> Vec<String> {
+    if count == 0 {
+        return Vec::new();
+    }
+    slice::from_raw_parts(values, count).iter().map(|&value| value_to_string(context, value)).collect()
+}
+
+extern "C" fn log(context: JSContextRef,
+                  _function: JSObjectRef,
+                  _this: JSObjectRef,
+                  count: usize,
+                  values: *const JSValueRef,
+                  _exception: *mut JSValueRef)
+                  -> JSValueRef {
+    unsafe {
+        let message = arguments(context, count, values).join(" ");
+        let _ = writeln!(io::stderr(), "console: {}", message);
+        JSValueMakeUndefined(context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runtime;
+
+    #[test]
+    fn evaluates_expressions() {
+        assert_eq!(Runtime::new().evaluate("6 * 7", "test").unwrap(), "42");
+    }
+
+    #[test]
+    fn reports_exceptions() {
+        assert!(Runtime::new().evaluate("missing()", "test").is_err());
+    }
+}
