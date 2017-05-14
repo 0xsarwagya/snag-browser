@@ -47,6 +47,23 @@ impl Node {
         self.children.iter().filter_map(|child| child.find_element(tag)).next()
     }
 
+    pub fn to_json(&self) -> String {
+        match self.kind {
+            NodeKind::Text(ref content) => json_string(content),
+            NodeKind::Element(ref element) => {
+                let attributes: Vec<String> = element.attributes
+                    .iter()
+                    .map(|(name, value)| format!("{}:{}", json_string(name), json_string(value)))
+                    .collect();
+                let children: Vec<String> = self.children.iter().map(Node::to_json).collect();
+                format!("{{\"t\":{},\"a\":{{{}}},\"c\":[{}]}}",
+                        json_string(&element.tag),
+                        attributes.join(","),
+                        children.join(","))
+            }
+        }
+    }
+
     pub fn text_content(&self) -> String {
         match self.kind {
             NodeKind::Text(ref content) => content.clone(),
@@ -67,5 +84,32 @@ impl Element {
             Some(classes) => classes.split_whitespace().collect(),
             None => Vec::new(),
         }
+    }
+}
+
+pub fn json_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\u{2028}' | '\u{2029}' => quoted.push_str(&format!("\\u{:04x}", character as u32)),
+            control if (control as u32) < 0x20 => quoted.push_str(&format!("\\u{:04x}", control as u32)),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_string;
+
+    #[test]
+    fn escapes_json_strings() {
+        assert_eq!(json_string("a\"b\\c\n\u{1}"), "\"a\\\"b\\\\c\\n\\u0001\"");
     }
 }

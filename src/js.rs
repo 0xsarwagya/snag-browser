@@ -3,6 +3,12 @@ use std::os::raw::c_void;
 use std::ptr;
 use std::slice;
 
+use dom::{self, Node};
+use html;
+use url::Url;
+
+const PRELUDE: &'static str = include_str!("dom.js");
+
 type JSContextRef = *const c_void;
 type JSObjectRef = *const c_void;
 type JSValueRef = *const c_void;
@@ -45,7 +51,38 @@ impl Runtime {
     pub fn new() -> Runtime {
         let runtime = Runtime { context: unsafe { JSGlobalContextCreate(ptr::null()) } };
         runtime.define("__snagLog", log);
+        runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
         runtime
+    }
+
+    pub fn load(&self, document: &Node, url: &Url) {
+        let source = format!("__snag.load({}, {})", document.to_json(), dom::json_string(&url.to_string()));
+        self.report(self.evaluate(&source, "snag:load"));
+    }
+
+    pub fn run(&self, source: &str, source_url: &str) {
+        self.report(self.evaluate(source, source_url));
+    }
+
+    pub fn ready(&self) {
+        self.report(self.evaluate("__snag.ready()", "snag:ready"));
+    }
+
+    pub fn take_changes(&self) -> Option<Node> {
+        match self.evaluate("__snag.takeChanges()", "snag:sync") {
+            Ok(ref markup) if !markup.is_empty() => Some(html::parse(markup)),
+            Ok(_) => None,
+            Err(error) => {
+                self.report(Err(error));
+                None
+            }
+        }
+    }
+
+    fn report(&self, outcome: Result<String, String>) {
+        if let Err(error) = outcome {
+            let _ = writeln!(io::stderr(), "script error: {}", error);
+        }
     }
 
     pub fn evaluate(&self, source: &str, source_url: &str) -> Result<String, String> {
@@ -131,10 +168,21 @@ extern "C" fn log(context: JSContextRef,
 #[cfg(test)]
 mod tests {
     use super::Runtime;
+    use html;
+    use url::Url;
 
     #[test]
     fn evaluates_expressions() {
         assert_eq!(Runtime::new().evaluate("6 * 7", "test").unwrap(), "42");
+    }
+
+    #[test]
+    fn scripts_change_the_document() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<p id=greeting>hi</p>"), &Url::parse("http://example.com/").unwrap());
+        runtime.take_changes();
+        runtime.run("document.getElementById('greeting').textContent = 'hello'", "test");
+        assert_eq!(runtime.take_changes().unwrap().text_content(), "hello");
     }
 
     #[test]
