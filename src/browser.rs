@@ -13,6 +13,7 @@ use dom::{Node, NodeKind};
 use font::{Fonts, FontSpec};
 use html;
 use image::Images;
+use js::Runtime;
 use layout::{self, Page};
 use net;
 use paint::{Canvas, Command};
@@ -34,19 +35,27 @@ pub struct Tab {
     document: Node,
     styler: Styler,
     images: Images,
+    script: Runtime,
     pub page: Page,
 }
 
 impl Tab {
     pub fn load(url: &Url, fonts: &Fonts, width: f32, height: f32) -> Result<Tab, String> {
         let response = try!(net::fetch(url));
-        let document = html::parse(&response.text());
-        let sheets = stylesheets(&document, &response.url);
+        let parsed = html::parse(&response.text());
+        let sheets = stylesheets(&parsed, &response.url);
+        let images = Images::fetch_all(&parsed, &response.url);
+        let script = Runtime::new();
+        script.load(&parsed, &response.url);
+        for (source_url, source) in scripts(&parsed, &response.url) {
+            script.run(&source, &source_url);
+        }
+        script.ready();
+        let document = script.take_changes().unwrap_or(parsed);
         let title = document.find_element("title")
             .map(|title| title.text_content().trim().to_string())
             .unwrap_or(response.url.to_string());
         let styler = Styler::new(sheets);
-        let images = Images::fetch_all(&document, &response.url);
         let page = {
             let styled = styler.style(&document);
             layout::layout(&styled, fonts, &images, width, height)
@@ -57,6 +66,7 @@ impl Tab {
             document: document,
             styler: styler,
             images: images,
+            script: script,
             page: page,
         })
     }
@@ -94,6 +104,38 @@ fn collect_stylesheets(node: &Node, base: &Url, sheets: &mut Vec<Stylesheet>) {
     }
     for child in &node.children {
         collect_stylesheets(child, base, sheets);
+    }
+}
+
+fn scripts(document: &Node, base: &Url) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    collect_scripts(document, base, &mut found);
+    found
+}
+
+fn collect_scripts(node: &Node, base: &Url, found: &mut Vec<(String, String)>) {
+    if let NodeKind::Element(ref element) = node.kind {
+        if element.tag == "script" && is_classic_script(element.attributes.get("type")) {
+            match element.attributes.get("src") {
+                Some(source) => {
+                    let fetched = base.join(source).and_then(|url| net::fetch(&url));
+                    if let Ok(response) = fetched {
+                        found.push((response.url.to_string(), response.text()));
+                    }
+                }
+                None => found.push((base.to_string(), node.text_content())),
+            }
+        }
+    }
+    for child in &node.children {
+        collect_scripts(child, base, found);
+    }
+}
+
+fn is_classic_script(script_type: Option<&String>) -> bool {
+    match script_type.map(|kind| kind.trim().to_lowercase()) {
+        None => true,
+        Some(kind) => kind.is_empty() || kind == "text/javascript" || kind == "application/javascript",
     }
 }
 
