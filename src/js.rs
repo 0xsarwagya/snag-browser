@@ -68,6 +68,16 @@ impl Runtime {
         self.report(self.evaluate("__snag.ready()", "snag:ready"));
     }
 
+    pub fn click(&self, node_id: usize) -> bool {
+        match self.evaluate(&format!("__snag.click({})", node_id), "snag:click") {
+            Ok(outcome) => outcome == "prevented",
+            Err(error) => {
+                self.report(Err(error));
+                false
+            }
+        }
+    }
+
     pub fn take_changes(&self) -> Option<Node> {
         match self.evaluate("__snag.takeChanges()", "snag:sync") {
             Ok(ref markup) if !markup.is_empty() => Some(html::parse(markup)),
@@ -183,6 +193,16 @@ mod tests {
         runtime.take_changes();
         runtime.run("document.getElementById('greeting').textContent = 'hello'", "test");
         assert_eq!(runtime.take_changes().unwrap().text_content(), "hello");
+    }
+
+    #[test]
+    fn clicks_run_inline_handlers() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<button id=go onclick=\"this.textContent='done'\">go</button>"),
+                     &Url::parse("http://example.com/").unwrap());
+        let node_id = runtime.evaluate("document.getElementById('go')._id", "test").unwrap();
+        runtime.click(node_id.parse().unwrap());
+        assert_eq!(runtime.take_changes().unwrap().text_content(), "done");
     }
 
     #[test]

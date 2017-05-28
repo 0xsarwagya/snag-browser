@@ -709,6 +709,15 @@
       document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
       global.dispatchEvent(new Event('load'));
     },
+    click: function (id) {
+      var target = nodesById[id];
+      if (!target) {
+        return '';
+      }
+      var event = new Event('click', { bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented ? 'prevented' : '';
+    },
     takeChanges: function () {
       if (!dirty) {
         return '';

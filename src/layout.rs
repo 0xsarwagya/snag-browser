@@ -14,18 +14,37 @@ const MARKER_GAP: f32 = 6.0;
 const FIELD_WIDTH: f32 = 150.0;
 const FIELD_PADDING: f32 = 4.0;
 
-pub struct LinkArea {
+pub struct Area<T> {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub href: String,
+    pub target: T,
+}
+
+impl<T> Area<T> {
+    fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    fn translate(&mut self, dx: f32, dy: f32) {
+        self.x += dx;
+        self.y += dy;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    commands: usize,
+    links: usize,
+    hits: usize,
 }
 
 #[derive(Default)]
 pub struct Layer {
     pub commands: Vec<Command>,
-    pub links: Vec<LinkArea>,
+    pub links: Vec<Area<String>>,
+    pub hits: Vec<Area<usize>>,
 }
 
 pub struct Page {
@@ -37,30 +56,48 @@ pub struct Page {
 
 impl Layer {
     pub fn link_at(&self, x: f32, y: f32) -> Option<&str> {
-        self.links
-            .iter()
-            .rev()
-            .find(|area| x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height)
-            .map(|area| &area.href[..])
+        self.links.iter().rev().find(|area| area.contains(x, y)).map(|area| &area.target[..])
     }
 
-    fn translate_from(&mut self, mark: (usize, usize), dx: f32, dy: f32) {
+    pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.hits.iter().rev().find(|area| area.contains(x, y)).map(|area| area.target)
+    }
+
+    fn append(&mut self, other: Layer) {
+        self.commands.extend(other.commands);
+        self.links.extend(other.links);
+        self.hits.extend(other.hits);
+    }
+
+    fn translate_from(&mut self, mark: Mark, dx: f32, dy: f32) {
         let end = self.mark();
         self.translate_range(mark, end, dx, dy);
     }
 
-    fn translate_range(&mut self, start: (usize, usize), end: (usize, usize), dx: f32, dy: f32) {
-        for command in &mut self.commands[start.0..end.0] {
+    fn translate_range(&mut self, start: Mark, end: Mark, dx: f32, dy: f32) {
+        for command in &mut self.commands[start.commands..end.commands] {
             command.translate(dx, dy);
         }
-        for link in &mut self.links[start.1..end.1] {
-            link.x += dx;
-            link.y += dy;
+        for link in &mut self.links[start.links..end.links] {
+            link.translate(dx, dy);
+        }
+        for hit in &mut self.hits[start.hits..end.hits] {
+            hit.translate(dx, dy);
         }
     }
 
-    fn mark(&self) -> (usize, usize) {
-        (self.commands.len(), self.links.len())
+    fn truncate(&mut self, mark: Mark) {
+        self.commands.truncate(mark.commands);
+        self.links.truncate(mark.links);
+        self.hits.truncate(mark.hits);
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            commands: self.commands.len(),
+            links: self.links.len(),
+            hits: self.hits.len(),
+        }
     }
 }
 
@@ -109,8 +146,7 @@ pub fn layout(root: &StyledNode, fonts: &Fonts, images: &Images, viewport_width:
     let flow_height = engine.block(root, 0.0, 0.0, viewport_width, 0);
     let height = engine.floats.iter().fold(flow_height, |tallest, float| tallest.max(float.bottom));
     let mut content = engine.layer;
-    content.commands.extend(engine.overlay.commands);
-    content.links.extend(engine.overlay.links);
+    content.append(engine.overlay);
     Page {
         content: content,
         fixed: engine.fixed,
@@ -330,9 +366,11 @@ impl<'f> Engine<'f> {
         for (offset, decoration) in decorations.into_iter().filter(has_area).enumerate() {
             self.layer.commands.insert(background_index + offset, decoration);
         }
+        if let Some(node_id) = style.node_id {
+            self.layer.hits.insert(start.hits, area(box_x, box_y, box_width, box_height, node_id));
+        }
         if !style.is_visible {
-            self.layer.commands.truncate(start.0);
-            self.layer.links.truncate(start.1);
+            self.layer.truncate(start);
         }
         margin_top + box_height + margin_bottom
     }
@@ -519,8 +557,7 @@ impl<'f> Engine<'f> {
         let saved = mem::replace(&mut self.layer, Layer::default());
         let height = self.block(node, box_x, top, fit, 0);
         let placed = mem::replace(&mut self.layer, saved);
-        self.overlay.commands.extend(placed.commands);
-        self.overlay.links.extend(placed.links);
+        self.overlay.append(placed);
         self.floats.push(FloatBox {
             side: style.placement.float,
             left: box_x,
@@ -588,10 +625,9 @@ impl<'f> Engine<'f> {
             (top, _, _) => containing.y + resolve(top),
         };
         let mut placed = mem::replace(&mut self.layer, saved);
-        placed.translate_from((0, 0), 0.0, y);
+        placed.translate_from(Mark::default(), 0.0, y);
         let target = if is_fixed { &mut self.fixed } else { &mut self.overlay };
-        target.commands.extend(placed.commands);
-        target.links.extend(placed.links);
+        target.append(placed);
     }
 
     fn row(&mut self, node: &StyledNode, x: f32, y: f32, width: f32) -> f32 {
@@ -690,13 +726,7 @@ impl<'f> Engine<'f> {
 
     fn image(&mut self, fragment: &Fragment, image: Rc<Image>, x: f32, y: f32, width: f32, height: f32) {
         if let Some(ref href) = fragment.style.link {
-            self.layer.links.push(LinkArea {
-                x: x,
-                y: y,
-                width: width,
-                height: height,
-                href: href.clone(),
-            });
+            self.layer.links.push(area(x, y, width, height, href.clone()));
         }
         self.layer.commands.push(Command::Image {
             x: x,
@@ -897,6 +927,9 @@ impl<'f> Engine<'f> {
         };
         for fragment in fragments {
             let style = fragment.style;
+            if let Some(node_id) = style.node_id {
+                self.layer.hits.push(area(cursor, y, fragment.width, height, node_id));
+            }
             match fragment.kind {
                 FragmentKind::Field => {
                     self.field(&fragment, cursor, y, height, baseline);
@@ -912,9 +945,8 @@ impl<'f> Engine<'f> {
                 }
                 FragmentKind::Block(_) => {
                     let (mut placed, inner_baseline) = blocks.next().unwrap();
-                    placed.translate_from((0, 0), cursor, baseline - inner_baseline);
-                    self.layer.commands.extend(placed.commands);
-                    self.layer.links.extend(placed.links);
+                    placed.translate_from(Mark::default(), cursor, baseline - inner_baseline);
+                    self.layer.append(placed);
                     cursor += fragment.width;
                     continue;
                 }
@@ -927,13 +959,7 @@ impl<'f> Engine<'f> {
                 self.layer.commands.push(rect(cursor, baseline + 2.0, fragment.width, 1.0, style.color));
             }
             if let Some(ref href) = style.link {
-                self.layer.links.push(LinkArea {
-                    x: cursor,
-                    y: y,
-                    width: fragment.width,
-                    height: height,
-                    href: href.clone(),
-                });
+                self.layer.links.push(area(cursor, y, fragment.width, height, href.clone()));
             }
             self.layer.commands.push(Command::Text {
                 x: cursor,
@@ -1065,6 +1091,16 @@ fn collect_text<'a>(text: &str, style: &'a ComputedStyle, items: &mut Vec<Item<'
     }
 }
 
+fn area<T>(x: f32, y: f32, width: f32, height: f32, target: T) -> Area<T> {
+    Area {
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        target: target,
+    }
+}
+
 fn alt_text(node: &StyledNode) -> Option<String> {
     match node.node.kind {
         NodeKind::Element(ref element) => {
@@ -1124,5 +1160,24 @@ fn has_area(command: &Command) -> bool {
     match *command {
         Command::Rect { width, height, .. } | Command::Image { width, height, .. } => width > 0.0 && height > 0.0,
         Command::Text { .. } => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use font::Fonts;
+    use html;
+    use image::Images;
+    use style::Styler;
+    use url::Url;
+
+    #[test]
+    fn finds_the_innermost_node_under_a_point() {
+        let document = html::parse("<body data-snag-id=1><p data-snag-id=2>click <b data-snag-id=3>here</b></p></body>");
+        let base = Url::parse("http://example.com/").unwrap();
+        let styled = Styler::new(Vec::new()).style(&document);
+        let page = super::layout(&styled, &Fonts::new(), &Images::fetch_all(&document, &base), 400.0, 300.0);
+        let bold = page.content.hits.iter().find(|area| area.target == 3).unwrap();
+        assert_eq!(page.content.node_at(bold.x + 1.0, bold.y + 1.0), Some(3));
     }
 }

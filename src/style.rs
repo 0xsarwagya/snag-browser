@@ -125,6 +125,7 @@ pub struct ComputedStyle {
     pub flex: Flex,
     pub is_visible: bool,
     pub link: Option<String>,
+    pub node_id: Option<usize>,
 }
 
 pub struct StyledNode<'a> {
@@ -206,6 +207,7 @@ impl ComputedStyle {
             flex: Flex::initial(),
             is_visible: true,
             link: None,
+            node_id: None,
         }
     }
 
@@ -226,6 +228,7 @@ impl ComputedStyle {
         child.border_color = self.color;
         child.is_visible = self.is_visible;
         child.link = self.link.clone();
+        child.node_id = self.node_id;
         child
     }
 
@@ -297,6 +300,9 @@ impl Styler {
 
     fn compute(&self, element: &Element, parent: &ComputedStyle, ancestors: &[&Element]) -> ComputedStyle {
         let mut style = parent.inherit();
+        if let Some(node_id) = element.attributes.get("data-snag-id").and_then(|id| id.parse().ok()) {
+            style.node_id = Some(node_id);
+        }
         if element.tag == "a" {
             if let Some(href) = element.attributes.get("href") {
                 style.link = Some(href.clone());

@@ -71,6 +71,15 @@ impl Tab {
         })
     }
 
+    pub fn click(&mut self, node_id: usize, fonts: &Fonts, width: f32, height: f32) -> bool {
+        let is_prevented = self.script.click(node_id);
+        if let Some(document) = self.script.take_changes() {
+            self.document = document;
+            self.relayout(fonts, width, height);
+        }
+        is_prevented
+    }
+
     pub fn relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
         let styled = self.styler.style(&self.document);
         self.page = layout::layout(&styled, fonts, &self.images, width, height);
@@ -383,6 +392,9 @@ impl Browser {
             return;
         }
         self.editing = false;
+        if self.dispatch_click(x, y) {
+            return;
+        }
         let destination = match (target, self.tab.as_ref()) {
             (Some(href), Some(tab)) => tab.url.join(&href),
             _ => return,
@@ -391,6 +403,34 @@ impl Browser {
             Ok(url) => self.navigate(url),
             Err(error) => self.message = error,
         }
+    }
+
+    fn dispatch_click(&mut self, x: f32, y: f32) -> bool {
+        let node_id = match self.node_at(x, y) {
+            Some(node_id) => node_id,
+            None => return false,
+        };
+        let viewport_height = self.viewport_height();
+        let width = self.canvas.width as f32;
+        let tab = match self.tab {
+            Some(ref mut tab) => tab,
+            None => return false,
+        };
+        let is_prevented = tab.click(node_id, &self.fonts, width, viewport_height);
+        self.generation += 1;
+        is_prevented
+    }
+
+    fn node_at(&self, x: f32, y: f32) -> Option<usize> {
+        let tab = match self.tab {
+            Some(ref tab) => tab,
+            None => return None,
+        };
+        let screen_y = y - TOOLBAR_HEIGHT;
+        tab.page
+            .fixed
+            .node_at(x, screen_y)
+            .or_else(|| tab.page.content.node_at(x, screen_y + self.scroll_y))
     }
 
     fn link_at(&self, x: f32, y: f32) -> Option<String> {
