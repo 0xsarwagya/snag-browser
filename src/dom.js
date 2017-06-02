@@ -332,7 +332,18 @@
     },
     dispatchEvent: function (event) {
       event.target = this;
-      invokeListeners(this, event);
+      var path = [this];
+      if (event.bubbles) {
+        for (var node = this.parentNode; node; node = node.parentNode) {
+          path.push(node);
+        }
+        if (path[path.length - 1] === document) {
+          path.push(global);
+        }
+      }
+      for (var index = 0; index < path.length && !event._stopped; index++) {
+        invokeListeners(path[index], event);
+      }
       return !event.defaultPrevented;
     }
   };

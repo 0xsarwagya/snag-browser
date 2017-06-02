@@ -206,6 +206,20 @@ mod tests {
     }
 
     #[test]
+    fn clicks_bubble_to_ancestors() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<div id=menu><span id=item>open</span></div>"),
+                     &Url::parse("http://example.com/").unwrap());
+        runtime.run("document.getElementById('menu').addEventListener('click', function (event) {
+                       event.currentTarget.textContent = 'opened';
+                     })",
+                    "test");
+        let node_id = runtime.evaluate("document.getElementById('item')._id", "test").unwrap();
+        runtime.click(node_id.parse().unwrap());
+        assert_eq!(runtime.take_changes().unwrap().text_content(), "opened");
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }
