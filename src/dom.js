@@ -6,9 +6,46 @@
   var nodesById = {};
   var nextId = 1;
   var dirty = false;
+  var timers = [];
+  var nextTimerId = 1;
+  var MAX_TIMERS_PER_TICK = 100;
 
   function markDirty() {
     dirty = true;
+  }
+
+  function addTimer(callback, delay, args, repeats) {
+    var timer = {
+      id: nextTimerId++,
+      callback: typeof callback === 'function' ? callback : new Function(String(callback)),
+      args: args,
+      interval: Math.max(Number(delay) || 0, repeats ? 10 : 0),
+      repeats: repeats
+    };
+    timer.due = Date.now() + timer.interval;
+    timers.push(timer);
+    return timer.id;
+  }
+
+  function clearTimer(id) {
+    timers = timers.filter(function (timer) { return timer.id !== id; });
+  }
+
+  function runDueTimers() {
+    var now = Date.now();
+    var due = timers.filter(function (timer) { return timer.due <= now; }).slice(0, MAX_TIMERS_PER_TICK);
+    due.forEach(function (timer) {
+      if (timer.repeats) {
+        timer.due = now + timer.interval;
+      } else {
+        clearTimer(timer.id);
+      }
+      try {
+        timer.callback.apply(global, timer.args);
+      } catch (error) {
+        __snagLog('timer error:', error && error.stack || error);
+      }
+    });
   }
 
   function extend(base, members) {
@@ -689,6 +726,18 @@
     error: __snagLog,
     debug: function () {}
   };
+  global.setTimeout = function (callback, delay) {
+    return addTimer(callback, delay, Array.prototype.slice.call(arguments, 2), false);
+  };
+  global.setInterval = function (callback, delay) {
+    return addTimer(callback, delay, Array.prototype.slice.call(arguments, 2), true);
+  };
+  global.clearTimeout = clearTimer;
+  global.clearInterval = clearTimer;
+  global.requestAnimationFrame = function (callback) {
+    return addTimer(function () { callback(Date.now()); }, 16, [], false);
+  };
+  global.cancelAnimationFrame = clearTimer;
   global.alert = function (message) {
     __snagLog('alert:', message);
   };
@@ -719,6 +768,9 @@
       document.readyState = 'complete';
       document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
       global.dispatchEvent(new Event('load'));
+    },
+    tick: function () {
+      runDueTimers();
     },
     click: function (id) {
       var target = nodesById[id];

@@ -51,6 +51,7 @@ impl Tab {
             script.run(&source, &source_url);
         }
         script.ready();
+        script.tick();
         let document = script.take_changes().unwrap_or(parsed);
         let title = document.find_element("title")
             .map(|title| title.text_content().trim().to_string())
@@ -73,11 +74,24 @@ impl Tab {
 
     pub fn click(&mut self, node_id: usize, fonts: &Fonts, width: f32, height: f32) -> bool {
         let is_prevented = self.script.click(node_id);
-        if let Some(document) = self.script.take_changes() {
-            self.document = document;
-            self.relayout(fonts, width, height);
-        }
+        self.apply_script_changes(fonts, width, height);
         is_prevented
+    }
+
+    pub fn tick(&mut self, fonts: &Fonts, width: f32, height: f32) -> bool {
+        self.script.tick();
+        self.apply_script_changes(fonts, width, height)
+    }
+
+    fn apply_script_changes(&mut self, fonts: &Fonts, width: f32, height: f32) -> bool {
+        match self.script.take_changes() {
+            Some(document) => {
+                self.document = document;
+                self.relayout(fonts, width, height);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
@@ -219,6 +233,7 @@ impl Browser {
             browser.handle_resize();
             browser.handle_keys();
             browser.handle_mouse();
+            browser.run_timers();
             let view = browser.view();
             if painted.as_ref() != Some(&view) {
                 browser.render();
@@ -402,6 +417,18 @@ impl Browser {
         match destination {
             Ok(url) => self.navigate(url),
             Err(error) => self.message = error,
+        }
+    }
+
+    fn run_timers(&mut self) {
+        let viewport_height = self.viewport_height();
+        let width = self.canvas.width as f32;
+        let has_changed = match self.tab {
+            Some(ref mut tab) => tab.tick(&self.fonts, width, viewport_height),
+            None => false,
+        };
+        if has_changed {
+            self.generation += 1;
         }
     }
 

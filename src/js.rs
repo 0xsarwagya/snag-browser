@@ -68,6 +68,10 @@ impl Runtime {
         self.report(self.evaluate("__snag.ready()", "snag:ready"));
     }
 
+    pub fn tick(&self) {
+        self.report(self.evaluate("__snag.tick()", "snag:tick"));
+    }
+
     pub fn click(&self, node_id: usize) -> bool {
         match self.evaluate(&format!("__snag.click({})", node_id), "snag:click") {
             Ok(outcome) => outcome == "prevented",
@@ -217,6 +221,16 @@ mod tests {
         let node_id = runtime.evaluate("document.getElementById('item')._id", "test").unwrap();
         runtime.click(node_id.parse().unwrap());
         assert_eq!(runtime.take_changes().unwrap().text_content(), "opened");
+    }
+
+    #[test]
+    fn runs_due_timers_on_tick() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<p id=clock>waiting</p>"), &Url::parse("http://example.com/").unwrap());
+        runtime.run("setTimeout(function () { document.getElementById('clock').textContent = 'ticked'; }, 0)",
+                    "test");
+        runtime.tick();
+        assert_eq!(runtime.take_changes().unwrap().text_content(), "ticked");
     }
 
     #[test]
