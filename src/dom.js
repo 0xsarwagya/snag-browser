@@ -136,6 +136,16 @@
     return element;
   }
 
+  function toNodes(items) {
+    return Array.prototype.map.call(items, function (item) {
+      return typeof item === 'object' ? item : document.createTextNode(String(item));
+    });
+  }
+
+  function parseFragment(markup) {
+    return JSON.parse(__snagParseHtml(String(markup))).c.map(adopt);
+  }
+
   function collect(root, predicate) {
     var found = [];
     (function walk(node) {
@@ -456,6 +466,20 @@
       }
       return false;
     },
+    append: function () {
+      toNodes(arguments).forEach(function (node) { this.appendChild(node); }, this);
+    },
+    prepend: function () {
+      var reference = this.firstChild;
+      toNodes(arguments).forEach(function (node) { this.insertBefore(node, reference); }, this);
+    },
+    before: function () {
+      toNodes(arguments).forEach(function (node) { this.parentNode.insertBefore(node, this); }, this);
+    },
+    after: function () {
+      var reference = this.nextSibling;
+      toNodes(arguments).forEach(function (node) { this.parentNode.insertBefore(node, reference); }, this);
+    },
     hasChildNodes: function () {
       return this.childNodes.length > 0;
     },
@@ -574,11 +598,32 @@
     get href() {
       return this.getAttribute('href') || '';
     },
+    set href(url) {
+      this.setAttribute('href', url);
+    },
     get src() {
       return this.getAttribute('src') || '';
     },
+    set src(url) {
+      this.setAttribute('src', url);
+    },
     get outerHTML() {
       return serialize(this, false);
+    },
+    get innerHTML() {
+      return serializeChildren(this, false);
+    },
+    set innerHTML(markup) {
+      var self = this;
+      this.childNodes.slice().forEach(function (child) { self.removeChild(child); });
+      parseFragment(markup).forEach(function (child) { self.appendChild(child); });
+    },
+    insertAdjacentHTML: function (position, markup) {
+      var where = String(position).toLowerCase();
+      var parent = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this;
+      var references = { beforebegin: this, afterbegin: this.firstChild, beforeend: null, afterend: this.nextSibling };
+      var reference = references[where];
+      parseFragment(markup).forEach(function (node) { parent.insertBefore(node, reference); });
     },
     get innerText() {
       return this.textContent;

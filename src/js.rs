@@ -34,6 +34,7 @@ extern "C" {
                         -> JSValueRef;
     fn JSValueToStringCopy(context: JSContextRef, value: JSValueRef, exception: *mut JSValueRef) -> JSStringRef;
     fn JSValueMakeUndefined(context: JSContextRef) -> JSValueRef;
+    fn JSValueMakeString(context: JSContextRef, string: JSStringRef) -> JSValueRef;
     fn JSObjectMakeFunctionWithCallback(context: JSContextRef, name: JSStringRef, callback: JSCallback) -> JSObjectRef;
     fn JSObjectSetProperty(context: JSContextRef,
                            object: JSObjectRef,
@@ -51,6 +52,7 @@ impl Runtime {
     pub fn new() -> Runtime {
         let runtime = Runtime { context: unsafe { JSGlobalContextCreate(ptr::null()) } };
         runtime.define("__snagLog", log);
+        runtime.define("__snagParseHtml", parse_html);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
         runtime
     }
@@ -179,6 +181,20 @@ extern "C" fn log(context: JSContextRef,
     }
 }
 
+extern "C" fn parse_html(context: JSContextRef,
+                         _function: JSObjectRef,
+                         _this: JSObjectRef,
+                         count: usize,
+                         values: *const JSValueRef,
+                         _exception: *mut JSValueRef)
+                         -> JSValueRef {
+    unsafe {
+        let markup = arguments(context, count, values).into_iter().next().unwrap_or(String::new());
+        let json = JsString::new(&html::parse(&markup).to_json());
+        JSValueMakeString(context, json.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Runtime;
@@ -231,6 +247,15 @@ mod tests {
                     "test");
         runtime.tick();
         assert_eq!(runtime.take_changes().unwrap().text_content(), "ticked");
+    }
+
+    #[test]
+    fn parses_inner_html() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<ul id=list></ul>"), &Url::parse("http://example.com/").unwrap());
+        runtime.run("document.getElementById('list').innerHTML = '<li>a</li><li>b &amp; c</li>'", "test");
+        assert_eq!(runtime.evaluate("document.querySelectorAll('li')[1].textContent", "test").unwrap(),
+                   "b & c");
     }
 
     #[test]
