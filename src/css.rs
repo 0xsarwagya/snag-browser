@@ -317,7 +317,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
     let text = match text.find(':') {
         Some(index) => {
             let pseudo = &text[index..];
-            if pseudo != ":link" && pseudo != ":visited" {
+            if pseudo != ":link" {
                 return None;
             }
             &text[..index]
@@ -395,6 +395,11 @@ fn strip_comments(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{parse, parse_color, Color, Unit, Value};
+
+    #[test]
+    fn skips_visited_rules() {
+        assert!(parse("a:visited { color: gray }").rules.is_empty());
+    }
 
     #[test]
     fn parses_rules_and_declarations() {
