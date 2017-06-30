@@ -327,6 +327,7 @@ impl<'f> Engine<'f> {
         let floats_before = self.floats.len();
         let outer_baseline = self.first_baseline.take();
         let flow_height = match style.display {
+            _ if is_image(node) => self.inline(&[Item::Image(node)], content_x, content_y, width, style.text_align),
             Display::TableRow => self.row(node, content_x, content_y, width),
             Display::Flex if style.flex.column => self.flex_column(node, content_x, content_y, width),
             Display::Flex => self.flex_row(node, content_x, content_y, width),
@@ -1088,6 +1089,13 @@ fn collect_text<'a>(text: &str, style: &'a ComputedStyle, items: &mut Vec<Item<'
         if words.peek().is_some() || text.ends_with(|c: char| c.is_whitespace()) {
             items.push(Item::Space(style));
         }
+    }
+}
+
+fn is_image(node: &StyledNode) -> bool {
+    match node.node.kind {
+        NodeKind::Element(ref element) => element.tag == "img",
+        NodeKind::Text(_) => false,
     }
 }
 
