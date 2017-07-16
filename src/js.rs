@@ -8,6 +8,7 @@ use html;
 use url::Url;
 
 const PRELUDE: &'static str = include_str!("dom.js");
+const SCRIPT_TIME_LIMIT_SECONDS: f64 = 5.0;
 
 type JSContextRef = *const c_void;
 type JSObjectRef = *const c_void;
@@ -21,6 +22,11 @@ extern "C" {
     fn JSGlobalContextCreate(global_class: *const c_void) -> JSContextRef;
     fn JSGlobalContextRelease(context: JSContextRef);
     fn JSContextGetGlobalObject(context: JSContextRef) -> JSObjectRef;
+    fn JSContextGetGroup(context: JSContextRef) -> *const c_void;
+    fn JSContextGroupSetExecutionTimeLimit(group: *const c_void,
+                                           limit: f64,
+                                           should_terminate: extern "C" fn(JSContextRef, *const c_void) -> bool,
+                                           callback_context: *const c_void);
     fn JSStringCreateWithCharacters(characters: *const u16, length: usize) -> JSStringRef;
     fn JSStringGetLength(string: JSStringRef) -> usize;
     fn JSStringGetCharactersPtr(string: JSStringRef) -> *const u16;
@@ -51,6 +57,12 @@ pub struct Runtime {
 impl Runtime {
     pub fn new() -> Runtime {
         let runtime = Runtime { context: unsafe { JSGlobalContextCreate(ptr::null()) } };
+        unsafe {
+            JSContextGroupSetExecutionTimeLimit(JSContextGetGroup(runtime.context),
+                                                SCRIPT_TIME_LIMIT_SECONDS,
+                                                stop_script,
+                                                ptr::null());
+        }
         runtime.define("__snagLog", log);
         runtime.define("__snagParseHtml", parse_html);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
@@ -165,6 +177,11 @@ unsafe fn arguments(context: JSContextRef, count: usize, values: *const JSValueR
         return Vec::new();
     }
     slice::from_raw_parts(values, count).iter().map(|&value| value_to_string(context, value)).collect()
+}
+
+extern "C" fn stop_script(_context: JSContextRef, _callback_context: *const c_void) -> bool {
+    let _ = writeln!(io::stderr(), "script stopped: ran longer than {} seconds", SCRIPT_TIME_LIMIT_SECONDS);
+    true
 }
 
 extern "C" fn log(context: JSContextRef,
