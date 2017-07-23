@@ -12,6 +12,7 @@ mod layout;
 mod net;
 mod paint;
 mod style;
+mod tab;
 mod url;
 
 use std::env;
