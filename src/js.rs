@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::io::{self, Write};
+use std::mem;
 use std::os::raw::c_void;
 use std::ptr;
 use std::slice;
@@ -17,9 +19,20 @@ type JSStringRef = *const c_void;
 type JSCallback = extern "C" fn(JSContextRef, JSObjectRef, JSObjectRef, usize, *const JSValueRef, *mut JSValueRef)
                                 -> JSValueRef;
 
+#[repr(C)]
+struct ClassDefinition {
+    version: i32,
+    attributes: u32,
+    names_and_callbacks: [*const c_void; 15],
+}
+
 #[link(name = "JavaScriptCore", kind = "framework")]
 extern "C" {
     fn JSGlobalContextCreate(global_class: *const c_void) -> JSContextRef;
+    fn JSClassCreate(definition: *const ClassDefinition) -> *const c_void;
+    fn JSClassRelease(class: *const c_void);
+    fn JSObjectGetPrivate(object: JSObjectRef) -> *const c_void;
+    fn JSObjectSetPrivate(object: JSObjectRef, data: *const c_void) -> bool;
     fn JSGlobalContextRelease(context: JSContextRef);
     fn JSContextGetGlobalObject(context: JSContextRef) -> JSObjectRef;
     fn JSContextGetGroup(context: JSContextRef) -> *const c_void;
@@ -50,14 +63,31 @@ extern "C" {
                            exception: *mut JSValueRef);
 }
 
+pub struct QueuedScript {
+    pub id: usize,
+    pub source: Option<String>,
+    pub text: String,
+}
+
+#[derive(Default)]
+struct Host {
+    scripts: Vec<QueuedScript>,
+}
+
 pub struct Runtime {
     context: JSContextRef,
+    host: Box<RefCell<Host>>,
 }
 
 impl Runtime {
     pub fn new() -> Runtime {
-        let runtime = Runtime { context: unsafe { JSGlobalContextCreate(ptr::null()) } };
+        let runtime = Runtime {
+            context: unsafe { create_context_with_host_slot() },
+            host: Box::new(RefCell::new(Host::default())),
+        };
         unsafe {
+            JSObjectSetPrivate(JSContextGetGlobalObject(runtime.context),
+                               &*runtime.host as *const RefCell<Host> as *const c_void);
             JSContextGroupSetExecutionTimeLimit(JSContextGetGroup(runtime.context),
                                                 SCRIPT_TIME_LIMIT_SECONDS,
                                                 stop_script,
@@ -65,6 +95,7 @@ impl Runtime {
         }
         runtime.define("__snagLog", log);
         runtime.define("__snagParseHtml", parse_html);
+        runtime.define("__snagQueueScript", queue_script);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
         runtime
     }
@@ -76,6 +107,20 @@ impl Runtime {
 
     pub fn run(&self, source: &str, source_url: &str) {
         self.report(self.evaluate(source, source_url));
+    }
+
+    pub fn take_queued_scripts(&self) -> Vec<QueuedScript> {
+        mem::replace(&mut self.host.borrow_mut().scripts, Vec::new())
+    }
+
+    pub fn run_queued(&self, script: &QueuedScript, source_url: &str, text: &str) {
+        self.report(self.evaluate(&format!("__snag.enterScript({})", script.id), "snag:script"));
+        self.run(text, source_url);
+        self.report(self.evaluate(&format!("__snag.leaveScript({}, true)", script.id), "snag:script"));
+    }
+
+    pub fn fail_queued(&self, script: &QueuedScript) {
+        self.report(self.evaluate(&format!("__snag.leaveScript({}, false)", script.id), "snag:script"));
     }
 
     pub fn ready(&self) {
@@ -142,6 +187,22 @@ impl Drop for Runtime {
     }
 }
 
+unsafe fn create_context_with_host_slot() -> JSContextRef {
+    let definition = ClassDefinition {
+        version: 0,
+        attributes: 0,
+        names_and_callbacks: [ptr::null(); 15],
+    };
+    let class = JSClassCreate(&definition);
+    let context = JSGlobalContextCreate(class);
+    JSClassRelease(class);
+    context
+}
+
+unsafe fn host<'a>(context: JSContextRef) -> &'a RefCell<Host> {
+    &*(JSObjectGetPrivate(JSContextGetGlobalObject(context)) as *const RefCell<Host>)
+}
+
 struct JsString(JSStringRef);
 
 impl JsString {
@@ -194,6 +255,27 @@ extern "C" fn log(context: JSContextRef,
     unsafe {
         let message = arguments(context, count, values).join(" ");
         let _ = writeln!(io::stderr(), "console: {}", message);
+        JSValueMakeUndefined(context)
+    }
+}
+
+extern "C" fn queue_script(context: JSContextRef,
+                           _function: JSObjectRef,
+                           _this: JSObjectRef,
+                           count: usize,
+                           values: *const JSValueRef,
+                           _exception: *mut JSValueRef)
+                           -> JSValueRef {
+    unsafe {
+        let mut fields = arguments(context, count, values).into_iter();
+        let id = fields.next().and_then(|id| id.parse().ok()).unwrap_or(0);
+        let source = fields.next().unwrap_or(String::new());
+        let text = fields.next().unwrap_or(String::new());
+        host(context).borrow_mut().scripts.push(QueuedScript {
+            id: id,
+            source: if source.is_empty() { None } else { Some(source) },
+            text: text,
+        });
         JSValueMakeUndefined(context)
     }
 }
@@ -273,6 +355,19 @@ mod tests {
         runtime.run("document.getElementById('list').innerHTML = '<li>a</li><li>b &amp; c</li>'", "test");
         assert_eq!(runtime.evaluate("document.querySelectorAll('li')[1].textContent", "test").unwrap(),
                    "b & c");
+    }
+
+    #[test]
+    fn queues_scripts_added_after_load() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<body><script>var early = 1;</script></body>"),
+                     &Url::parse("http://example.com/").unwrap());
+        runtime.take_queued_scripts();
+        runtime.run("var script = document.createElement('script');
+                     script.src = 'late.js';
+                     document.body.appendChild(script);",
+                    "test");
+        assert_eq!(runtime.take_queued_scripts()[0].source, Some("late.js".to_string()));
     }
 
     #[test]

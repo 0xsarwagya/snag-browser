@@ -64,6 +64,28 @@
     return node;
   }
 
+  function isClassicScript(element) {
+    var type = (element.getAttribute('type') || '').trim().toLowerCase();
+    return ['', 'text/javascript', 'application/javascript', 'text/ecmascript'].indexOf(type) >= 0;
+  }
+
+  function queueScripts(node) {
+    if (!document.contains(node)) {
+      return;
+    }
+    var candidates = node.nodeType === 1 && node.localName === 'script' ? [node] : [];
+    collect(node, function (element) { return element.localName === 'script'; }).forEach(function (script) {
+      candidates.push(script);
+    });
+    candidates.forEach(function (script) {
+      if (script._started || !isClassicScript(script)) {
+        return;
+      }
+      script._started = true;
+      __snagQueueScript(String(script._id), script.getAttribute('src') || '', script.textContent);
+    });
+  }
+
   function detach(node) {
     var parent = node.parentNode;
     if (!parent) {
@@ -444,6 +466,7 @@
       }
       child.parentNode = this;
       markDirty();
+      queueScripts(child);
       return child;
     },
     removeChild: function (child) {
@@ -825,6 +848,16 @@
       var event = new Event('click', { bubbles: true, cancelable: true });
       target.dispatchEvent(event);
       return event.defaultPrevented ? 'prevented' : '';
+    },
+    enterScript: function (id) {
+      document.currentScript = nodesById[id] || null;
+    },
+    leaveScript: function (id, hasLoaded) {
+      document.currentScript = null;
+      var script = nodesById[id];
+      if (script && script.getAttribute('src')) {
+        script.dispatchEvent(new Event(hasLoaded ? 'load' : 'error'));
+      }
     },
     takeChanges: function () {
       if (!dirty) {

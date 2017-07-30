@@ -3,11 +3,13 @@ use dom::{Node, NodeKind};
 use font::Fonts;
 use html;
 use image::Images;
-use js::Runtime;
+use js::{QueuedScript, Runtime};
 use layout::{self, Page};
 use net;
 use style::Styler;
 use url::Url;
+
+const MAX_SCRIPT_ROUNDS: usize = 32;
 
 pub struct Tab {
     pub url: Url,
@@ -27,11 +29,10 @@ impl Tab {
         let images = Images::fetch_all(&parsed, &response.url);
         let script = Runtime::new();
         script.load(&parsed, &response.url);
-        for (source_url, source) in scripts(&parsed, &response.url) {
-            script.run(&source, &source_url);
-        }
+        run_queued_scripts(&script, &response.url);
         script.ready();
         script.tick();
+        run_queued_scripts(&script, &response.url);
         let document = script.take_changes().unwrap_or(parsed);
         let title = document.find_element("title")
             .map(|title| title.text_content().trim().to_string())
@@ -64,6 +65,7 @@ impl Tab {
     }
 
     fn apply_script_changes(&mut self, fonts: &Fonts, width: f32, height: f32) -> bool {
+        run_queued_scripts(&self.script, &self.url);
         match self.script.take_changes() {
             Some(document) => {
                 self.document = document;
@@ -110,34 +112,28 @@ fn collect_stylesheets(node: &Node, base: &Url, sheets: &mut Vec<Stylesheet>) {
     }
 }
 
-fn scripts(document: &Node, base: &Url) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    collect_scripts(document, base, &mut found);
-    found
-}
-
-fn collect_scripts(node: &Node, base: &Url, found: &mut Vec<(String, String)>) {
-    if let NodeKind::Element(ref element) = node.kind {
-        if element.tag == "script" && is_classic_script(element.attributes.get("type")) {
-            match element.attributes.get("src") {
-                Some(source) => {
-                    let fetched = base.join(source).and_then(|url| net::fetch(&url));
-                    if let Ok(response) = fetched {
-                        found.push((response.url.to_string(), response.text()));
-                    }
-                }
-                None => found.push((base.to_string(), node.text_content())),
-            }
+fn run_queued_scripts(script: &Runtime, base: &Url) {
+    for _ in 0..MAX_SCRIPT_ROUNDS {
+        let queued = script.take_queued_scripts();
+        if queued.is_empty() {
+            return;
+        }
+        for request in &queued {
+            run_queued_script(script, base, request);
         }
     }
-    for child in &node.children {
-        collect_scripts(child, base, found);
-    }
 }
 
-fn is_classic_script(script_type: Option<&String>) -> bool {
-    match script_type.map(|kind| kind.trim().to_lowercase()) {
-        None => true,
-        Some(kind) => kind.is_empty() || kind == "text/javascript" || kind == "application/javascript",
+fn run_queued_script(script: &Runtime, base: &Url, request: &QueuedScript) {
+    let source = match request.source {
+        Some(ref source) => base.join(source).and_then(|url| net::fetch(&url)),
+        None => {
+            script.run_queued(request, &base.to_string(), &request.text);
+            return;
+        }
+    };
+    match source {
+        Ok(response) => script.run_queued(request, &response.url.to_string(), &response.text()),
+        Err(_) => script.fail_queued(request),
     }
 }
