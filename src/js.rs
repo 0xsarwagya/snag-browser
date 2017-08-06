@@ -72,6 +72,8 @@ pub struct QueuedScript {
 #[derive(Default)]
 struct Host {
     scripts: Vec<QueuedScript>,
+    navigation: Option<String>,
+    pushed_url: Option<String>,
 }
 
 pub struct Runtime {
@@ -96,6 +98,8 @@ impl Runtime {
         runtime.define("__snagLog", log);
         runtime.define("__snagParseHtml", parse_html);
         runtime.define("__snagQueueScript", queue_script);
+        runtime.define("__snagNavigate", navigate);
+        runtime.define("__snagPushUrl", push_url);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
         runtime
     }
@@ -111,6 +115,19 @@ impl Runtime {
 
     pub fn take_queued_scripts(&self) -> Vec<QueuedScript> {
         mem::replace(&mut self.host.borrow_mut().scripts, Vec::new())
+    }
+
+    pub fn take_navigation(&self) -> Option<String> {
+        self.host.borrow_mut().navigation.take()
+    }
+
+    pub fn take_pushed_url(&self) -> Option<String> {
+        self.host.borrow_mut().pushed_url.take()
+    }
+
+    pub fn set_url(&self, url: &Url) {
+        let source = format!("__snag.setUrl({})", dom::json_string(&url.to_string()));
+        self.report(self.evaluate(&source, "snag:url"));
     }
 
     pub fn run_queued(&self, script: &QueuedScript, source_url: &str, text: &str) {
@@ -280,6 +297,32 @@ extern "C" fn queue_script(context: JSContextRef,
     }
 }
 
+extern "C" fn navigate(context: JSContextRef,
+                       _function: JSObjectRef,
+                       _this: JSObjectRef,
+                       count: usize,
+                       values: *const JSValueRef,
+                       _exception: *mut JSValueRef)
+                       -> JSValueRef {
+    unsafe {
+        host(context).borrow_mut().navigation = arguments(context, count, values).into_iter().next();
+        JSValueMakeUndefined(context)
+    }
+}
+
+extern "C" fn push_url(context: JSContextRef,
+                       _function: JSObjectRef,
+                       _this: JSObjectRef,
+                       count: usize,
+                       values: *const JSValueRef,
+                       _exception: *mut JSValueRef)
+                       -> JSValueRef {
+    unsafe {
+        host(context).borrow_mut().pushed_url = arguments(context, count, values).into_iter().next();
+        JSValueMakeUndefined(context)
+    }
+}
+
 extern "C" fn parse_html(context: JSContextRef,
                          _function: JSObjectRef,
                          _this: JSObjectRef,
@@ -368,6 +411,14 @@ mod tests {
                      document.body.appendChild(script);",
                     "test");
         assert_eq!(runtime.take_queued_scripts()[0].source, Some("late.js".to_string()));
+    }
+
+    #[test]
+    fn location_assignments_request_navigation() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<p>here</p>"), &Url::parse("http://example.com/").unwrap());
+        runtime.run("location.href = '/next'", "test");
+        assert_eq!(runtime.take_navigation(), Some("/next".to_string()));
     }
 
     #[test]

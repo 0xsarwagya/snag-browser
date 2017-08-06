@@ -18,67 +18,81 @@ pub struct Tab {
     styler: Styler,
     images: Images,
     script: Runtime,
+    navigation: Option<Url>,
     pub page: Page,
 }
 
 impl Tab {
     pub fn load(url: &Url, fonts: &Fonts, width: f32, height: f32) -> Result<Tab, String> {
         let response = try!(net::fetch(url));
-        let parsed = html::parse(&response.text());
-        let sheets = stylesheets(&parsed, &response.url);
-        let images = Images::fetch_all(&parsed, &response.url);
+        let document = html::parse(&response.text());
         let script = Runtime::new();
-        script.load(&parsed, &response.url);
-        run_queued_scripts(&script, &response.url);
-        script.ready();
-        script.tick();
-        run_queued_scripts(&script, &response.url);
-        let document = script.take_changes().unwrap_or(parsed);
-        let title = document.find_element("title")
-            .map(|title| title.text_content().trim().to_string())
-            .unwrap_or(response.url.to_string());
-        let styler = Styler::new(sheets);
-        let page = {
-            let styled = styler.style(&document);
-            layout::layout(&styled, fonts, &images, width, height)
-        };
-        Ok(Tab {
+        script.load(&document, &response.url);
+        let mut tab = Tab {
+            title: response.url.to_string(),
+            styler: Styler::new(stylesheets(&document, &response.url)),
+            images: Images::fetch_all(&document, &response.url),
             url: response.url,
-            title: title,
             document: document,
-            styler: styler,
-            images: images,
             script: script,
-            page: page,
-        })
+            navigation: None,
+            page: Page::blank(),
+        };
+        tab.settle();
+        tab.script.ready();
+        tab.script.tick();
+        tab.settle();
+        tab.relayout(fonts, width, height);
+        Ok(tab)
     }
 
     pub fn click(&mut self, node_id: usize, fonts: &Fonts, width: f32, height: f32) -> bool {
         let is_prevented = self.script.click(node_id);
-        self.apply_script_changes(fonts, width, height);
+        if self.settle() {
+            self.relayout(fonts, width, height);
+        }
         is_prevented
     }
 
     pub fn tick(&mut self, fonts: &Fonts, width: f32, height: f32) -> bool {
         self.script.tick();
-        self.apply_script_changes(fonts, width, height)
+        let has_changed = self.settle();
+        if has_changed {
+            self.relayout(fonts, width, height);
+        }
+        has_changed
     }
 
-    fn apply_script_changes(&mut self, fonts: &Fonts, width: f32, height: f32) -> bool {
-        run_queued_scripts(&self.script, &self.url);
-        match self.script.take_changes() {
-            Some(document) => {
-                self.document = document;
-                self.relayout(fonts, width, height);
-                true
-            }
-            None => false,
-        }
+    pub fn take_navigation(&mut self) -> Option<Url> {
+        self.navigation.take()
     }
 
     pub fn relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
         let styled = self.styler.style(&self.document);
         self.page = layout::layout(&styled, fonts, &self.images, width, height);
+    }
+
+    fn settle(&mut self) -> bool {
+        run_queued_scripts(&self.script, &self.url);
+        if let Some(target) = self.script.take_navigation() {
+            self.navigation = self.url.join(&target).ok();
+        }
+        if let Some(pushed) = self.script.take_pushed_url() {
+            if let Ok(url) = self.url.join(&pushed) {
+                self.script.set_url(&url);
+                self.url = url;
+            }
+        }
+        match self.script.take_changes() {
+            Some(document) => {
+                self.title = document.find_element("title")
+                    .map(|title| title.text_content().trim().to_string())
+                    .unwrap_or(self.url.to_string());
+                self.document = document;
+                true
+            }
+            None => false,
+        }
     }
 }
 

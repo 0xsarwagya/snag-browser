@@ -54,6 +54,17 @@ pub struct Page {
     pub background: Color,
 }
 
+impl Page {
+    pub fn blank() -> Page {
+        Page {
+            content: Layer::default(),
+            fixed: Layer::default(),
+            height: 0.0,
+            background: Color::rgb(255, 255, 255),
+        }
+    }
+}
+
 impl Layer {
     pub fn link_at(&self, x: f32, y: f32) -> Option<&str> {
         self.links.iter().rev().find(|area| area.contains(x, y)).map(|area| &area.target[..])

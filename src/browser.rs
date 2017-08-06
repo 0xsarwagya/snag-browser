@@ -21,6 +21,7 @@ const STATUS_HEIGHT: f32 = 22.0;
 const LINE_SCROLL: f32 = 40.0;
 const WHEEL_SCROLL: f32 = 12.0;
 const FRAME: u64 = 16;
+const MAX_SCRIPT_REDIRECTS: usize = 3;
 const SEARCH_URL: &'static str = "https://en.wikipedia.org/w/index.php?search=";
 
 struct TypedChars {
@@ -95,6 +96,7 @@ impl Browser {
             browser.handle_keys();
             browser.handle_mouse();
             browser.run_timers();
+            browser.follow_script_navigation();
             let view = browser.view();
             if painted.as_ref() != Some(&view) {
                 browser.render();
@@ -293,6 +295,18 @@ impl Browser {
         }
     }
 
+    fn follow_script_navigation(&mut self) {
+        let navigation = self.tab.as_mut().and_then(|tab| tab.take_navigation());
+        if let Some(url) = navigation {
+            self.navigate(url);
+            return;
+        }
+        let tab_address = self.tab.as_ref().map(|tab| tab.url.to_string());
+        if let (false, Some(address)) = (self.editing, tab_address) {
+            self.address = address;
+        }
+    }
+
     fn dispatch_click(&mut self, x: f32, y: f32) -> bool {
         let node_id = match self.node_at(x, y) {
             Some(node_id) => node_id,
@@ -423,9 +437,16 @@ fn text(x: f32, baseline: f32, content: String, font: FontSpec, color: Color) ->
 }
 
 pub fn screenshot(address: &str, path: &str) -> Result<(), String> {
-    let url = try!(Url::parse(address));
+    let mut url = try!(Url::parse(address));
     let fonts = Fonts::new();
-    let tab = try!(Tab::load(&url, &fonts, WIDTH as f32, HEIGHT as f32));
+    let mut tab = try!(Tab::load(&url, &fonts, WIDTH as f32, HEIGHT as f32));
+    for _ in 0..MAX_SCRIPT_REDIRECTS {
+        url = match tab.take_navigation() {
+            Some(next) => next,
+            None => break,
+        };
+        tab = try!(Tab::load(&url, &fonts, WIDTH as f32, HEIGHT as f32));
+    }
     let height = min(max(tab.page.height.ceil() as usize, 1), HEIGHT * 8);
     let mut canvas = Canvas::new(WIDTH, height);
     canvas.clear(tab.page.background);

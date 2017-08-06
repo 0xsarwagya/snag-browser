@@ -690,7 +690,77 @@
     nodeName: '#document-fragment'
   });
 
-  var location = { href: '', protocol: '', host: '', hostname: '', pathname: '/', search: '', hash: '' };
+  var URL_PATTERN = /^(\w+:)\/\/([^\/:?#]*)(:\d+)?([^?#]*)(\?[^#]*)?(#.*)?/;
+  var currentUrl = '';
+
+  function urlPart(index) {
+    return (URL_PATTERN.exec(currentUrl) || [])[index] || '';
+  }
+
+  function navigate(url) {
+    __snagNavigate(String(url));
+  }
+
+  var location = {
+    get href() {
+      return currentUrl;
+    },
+    set href(url) {
+      navigate(url);
+    },
+    get protocol() {
+      return urlPart(1);
+    },
+    get hostname() {
+      return urlPart(2);
+    },
+    get host() {
+      return urlPart(2) + urlPart(3);
+    },
+    get port() {
+      return urlPart(3).slice(1);
+    },
+    get origin() {
+      return urlPart(1) + '//' + urlPart(2) + urlPart(3);
+    },
+    get pathname() {
+      return urlPart(4) || '/';
+    },
+    get search() {
+      return urlPart(5);
+    },
+    get hash() {
+      return urlPart(6);
+    },
+    set hash(fragment) {
+      navigate(currentUrl.replace(/#.*$/, '') + '#' + String(fragment).replace(/^#/, ''));
+    },
+    assign: navigate,
+    replace: navigate,
+    reload: function () {
+      navigate(currentUrl);
+    },
+    toString: function () {
+      return currentUrl;
+    }
+  };
+
+  var history = {
+    length: 1,
+    state: null,
+    pushState: function (state, title, url) {
+      this.state = state;
+      if (url !== undefined && url !== null) {
+        __snagPushUrl(String(url));
+      }
+    },
+    replaceState: function (state, title, url) {
+      this.pushState(state, title, url);
+    },
+    back: function () {},
+    forward: function () {},
+    go: function () {}
+  };
 
   var document = register(Object.create(extend(NodePrototype, {
     nodeType: 9,
@@ -776,6 +846,11 @@
   global.self = global;
   global.document = document;
   global.location = location;
+  global.history = history;
+  global.open = function (url) {
+    navigate(url);
+    return null;
+  };
   global.navigator = { userAgent: 'snag/0.3', language: 'en-US', languages: ['en-US'], platform: 'MacIntel' };
   global.localStorage = storage;
   global.sessionStorage = Object.create(storage);
@@ -821,14 +896,7 @@
 
   global.__snag = {
     load: function (tree, url) {
-      location.href = url;
-      var parts = /^(\w+:)\/\/([^\/:]+)(:\d+)?([^?#]*)(\?[^#]*)?(#.*)?/.exec(url) || [];
-      location.protocol = parts[1] || '';
-      location.hostname = parts[2] || '';
-      location.host = (parts[2] || '') + (parts[3] || '');
-      location.pathname = parts[4] || '/';
-      location.search = parts[5] || '';
-      location.hash = parts[6] || '';
+      currentUrl = url;
       document.appendChild(adopt(tree));
       markDirty();
     },
@@ -848,6 +916,9 @@
       var event = new Event('click', { bubbles: true, cancelable: true });
       target.dispatchEvent(event);
       return event.defaultPrevented ? 'prevented' : '';
+    },
+    setUrl: function (url) {
+      currentUrl = url;
     },
     enterScript: function (id) {
       document.currentScript = nodesById[id] || null;
