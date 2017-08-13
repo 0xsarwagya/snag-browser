@@ -11,10 +11,43 @@ const MAX_REDIRECTS: usize = 8;
 const USER_AGENT: &'static str = "snag/0.1";
 const TIMEOUT_SECONDS: u64 = 15;
 
+const MANAGED_HEADERS: &'static [&'static str] = &["host", "connection", "content-length", "accept-encoding",
+                                                    "user-agent"];
+
+pub type Headers = Vec<(String, String)>;
+
+#[derive(Clone)]
+pub struct Request {
+    pub method: String,
+    pub url: Url,
+    pub headers: Headers,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn get(url: &Url) -> Request {
+        Request {
+            method: "GET".to_string(),
+            url: url.clone(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    fn follow(&self, location: Url, status: u16) -> Request {
+        let keeps_method = status == 307 || status == 308 || self.method == "GET" || self.method == "HEAD";
+        if keeps_method {
+            return Request { url: location, ..self.clone() };
+        }
+        Request::get(&location)
+    }
+}
+
 pub struct Response {
     pub url: Url,
     pub status: u16,
     pub content_type: String,
+    pub headers: Headers,
     pub body: Vec<u8>,
 }
 
@@ -25,15 +58,23 @@ impl Response {
 }
 
 pub fn fetch(url: &Url) -> Result<Response, String> {
-    let mut current = url.clone();
+    send(Request::get(url))
+}
+
+pub fn send(request: Request) -> Result<Response, String> {
+    let first_url = request.url.clone();
+    let mut current = request;
     for _ in 0..MAX_REDIRECTS {
-        let response = try!(fetch_once(&current));
+        let response = try!(send_once(&current));
         match response.redirect_to {
-            Some(location) => current = try!(current.join(&location)),
+            Some(location) => {
+                let next = try!(current.url.join(&location));
+                current = current.follow(next, response.response.status);
+            }
             None => return Ok(response.response),
         }
     }
-    Err(format!("too many redirects from {}", url))
+    Err(format!("too many redirects from {}", first_url))
 }
 
 struct RawResponse {
@@ -41,12 +82,13 @@ struct RawResponse {
     redirect_to: Option<String>,
 }
 
-fn fetch_once(url: &Url) -> Result<RawResponse, String> {
+fn send_once(request: &Request) -> Result<RawResponse, String> {
+    let url = &request.url;
     if url.scheme == "file" {
         return read_file(url);
     }
     let stream = try!(connect(url).map_err(|e| format!("cannot reach {}: {}", url.host, e)));
-    request(url, stream).map_err(|e| format!("request to {} failed: {}", url, e))
+    exchange(request, stream).map_err(|e| format!("request to {} failed: {}", url, e))
 }
 
 fn connect(url: &Url) -> io::Result<Box<Stream>> {
@@ -68,18 +110,35 @@ pub trait Stream: Read + Write {}
 
 impl<T: Read + Write> Stream for T {}
 
-fn request(url: &Url, mut stream: Box<Stream>) -> io::Result<RawResponse> {
+fn exchange(request: &Request, mut stream: Box<Stream>) -> io::Result<RawResponse> {
+    let url = &request.url;
     let host = if url.is_default_port() {
         url.host.clone()
     } else {
         format!("{}:{}", url.host, url.port)
     };
-    try!(write!(stream,
-                "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: text/html,*/*\r\n\
-                 Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
-                url.path,
-                host,
-                USER_AGENT));
+    let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept-Encoding: identity\r\n\
+                            Connection: close\r\n",
+                           request.method,
+                           url.path,
+                           host,
+                           USER_AGENT);
+    let has_accept = request.headers.iter().any(|&(ref name, _)| name.to_lowercase() == "accept");
+    if !has_accept {
+        head.push_str("Accept: text/html,*/*\r\n");
+    }
+    for &(ref name, ref value) in &request.headers {
+        if !MANAGED_HEADERS.contains(&&name.to_lowercase()[..]) {
+            head.push_str(&format!("{}: {}\r\n", name, value));
+        }
+    }
+    if !request.body.is_empty() || request.method != "GET" && request.method != "HEAD" {
+        head.push_str(&format!("Content-Length: {}\r\n", request.body.len()));
+    }
+    head.push_str("\r\n");
+    let mut message = head.into_bytes();
+    message.extend_from_slice(&request.body);
+    try!(stream.write_all(&message));
     try!(stream.flush());
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
@@ -88,6 +147,7 @@ fn request(url: &Url, mut stream: Box<Stream>) -> io::Result<RawResponse> {
         .nth(1)
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(0);
+    let mut headers = Vec::new();
     let mut content_type = String::new();
     let mut location = None;
     let mut content_length = None;
@@ -101,6 +161,7 @@ fn request(url: &Url, mut stream: Box<Stream>) -> io::Result<RawResponse> {
             Some(index) => (line[..index].trim().to_lowercase(), line[index + 1..].trim().to_string()),
             None => continue,
         };
+        headers.push((name.clone(), value.clone()));
         match &name[..] {
             "content-type" => content_type = value,
             "location" => location = Some(value),
@@ -120,6 +181,7 @@ fn request(url: &Url, mut stream: Box<Stream>) -> io::Result<RawResponse> {
             url: url.clone(),
             status: status,
             content_type: content_type,
+            headers: headers,
             body: body,
         },
         redirect_to: redirect_to,
@@ -161,8 +223,38 @@ fn read_file(url: &Url) -> Result<RawResponse, String> {
             url: url.clone(),
             status: 200,
             content_type: "text/html".to_string(),
+            headers: Vec::new(),
             body: body,
         },
         redirect_to: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use super::{send, Request};
+    use url::Url;
+
+    #[test]
+    fn posts_bodies_with_their_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut received = [0; 1024];
+            let length = stream.read(&mut received).unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            String::from_utf8_lossy(&received[..length]).into_owned()
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{}/form", address.port())).unwrap();
+        let mut request = Request::get(&url);
+        request.method = "POST".to_string();
+        request.body = b"hello".to_vec();
+        send(request).unwrap();
+        assert!(server.join().unwrap().ends_with("Content-Length: 5\r\n\r\nhello"));
+    }
 }
