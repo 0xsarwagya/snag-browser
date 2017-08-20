@@ -7,6 +7,7 @@ use std::slice;
 
 use dom::{self, Node};
 use html;
+use net::Response;
 use url::Url;
 
 const PRELUDE: &'static str = include_str!("dom.js");
@@ -69,9 +70,18 @@ pub struct QueuedScript {
     pub text: String,
 }
 
+pub struct HttpRequest {
+    pub id: usize,
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
 #[derive(Default)]
 struct Host {
     scripts: Vec<QueuedScript>,
+    requests: Vec<HttpRequest>,
     navigation: Option<String>,
     pushed_url: Option<String>,
 }
@@ -99,6 +109,7 @@ impl Runtime {
         runtime.define("__snagParseHtml", parse_html);
         runtime.define("__snagQueueScript", queue_script);
         runtime.define("__snagNavigate", navigate);
+        runtime.define("__snagRequest", request);
         runtime.define("__snagPushUrl", push_url);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
         runtime
@@ -115,6 +126,28 @@ impl Runtime {
 
     pub fn take_queued_scripts(&self) -> Vec<QueuedScript> {
         mem::replace(&mut self.host.borrow_mut().scripts, Vec::new())
+    }
+
+    pub fn take_requests(&self) -> Vec<HttpRequest> {
+        mem::replace(&mut self.host.borrow_mut().requests, Vec::new())
+    }
+
+    pub fn finish_request(&self, id: usize, response: &Response) {
+        let headers: Vec<String> = response.headers
+            .iter()
+            .map(|&(ref name, ref value)| format!("[{},{}]", dom::json_string(name), dom::json_string(value)))
+            .collect();
+        let source = format!("__snag.requestDone({}, {}, {}, [{}], {})",
+                             id,
+                             response.status,
+                             dom::json_string(&response.url.to_string()),
+                             headers.join(","),
+                             dom::json_string(&response.text()));
+        self.report(self.evaluate(&source, "snag:request"));
+    }
+
+    pub fn fail_request(&self, id: usize) {
+        self.report(self.evaluate(&format!("__snag.requestFailed({})", id), "snag:request"));
     }
 
     pub fn take_navigation(&self) -> Option<String> {
@@ -297,6 +330,39 @@ extern "C" fn queue_script(context: JSContextRef,
     }
 }
 
+extern "C" fn request(context: JSContextRef,
+                      _function: JSObjectRef,
+                      _this: JSObjectRef,
+                      count: usize,
+                      values: *const JSValueRef,
+                      _exception: *mut JSValueRef)
+                      -> JSValueRef {
+    unsafe {
+        let mut fields = arguments(context, count, values).into_iter();
+        let id = fields.next().and_then(|id| id.parse().ok()).unwrap_or(0);
+        let method = fields.next().unwrap_or("GET".to_string());
+        let url = fields.next().unwrap_or(String::new());
+        let headers = fields.next().unwrap_or(String::new());
+        let body = fields.next().unwrap_or(String::new());
+        host(context).borrow_mut().requests.push(HttpRequest {
+            id: id,
+            method: method,
+            url: url,
+            headers: parse_header_lines(&headers),
+            body: body,
+        });
+        JSValueMakeUndefined(context)
+    }
+}
+
+fn parse_header_lines(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            line.find(':').map(|colon| (line[..colon].trim().to_string(), line[colon + 1..].trim().to_string()))
+        })
+        .collect()
+}
+
 extern "C" fn navigate(context: JSContextRef,
                        _function: JSObjectRef,
                        _this: JSObjectRef,
@@ -419,6 +485,18 @@ mod tests {
         runtime.load(&html::parse("<p>here</p>"), &Url::parse("http://example.com/").unwrap());
         runtime.run("location.href = '/next'", "test");
         assert_eq!(runtime.take_navigation(), Some("/next".to_string()));
+    }
+
+    #[test]
+    fn fetch_promises_settle_when_requests_finish() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<p id=out>waiting</p>"), &Url::parse("http://example.com/").unwrap());
+        runtime.run("fetch('/data').then(function (response) { return response.text(); })
+                       .then(function (text) { document.getElementById('out').textContent = text; })",
+                    "test");
+        let request = runtime.take_requests().remove(0);
+        runtime.run(&format!("__snag.requestDone({}, 200, '/data', [], 'arrived')", request.id), "test");
+        assert_eq!(runtime.take_changes().unwrap().text_content(), "arrived");
     }
 
     #[test]

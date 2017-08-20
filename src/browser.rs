@@ -22,6 +22,7 @@ const LINE_SCROLL: f32 = 40.0;
 const WHEEL_SCROLL: f32 = 12.0;
 const FRAME: u64 = 16;
 const MAX_SCRIPT_REDIRECTS: usize = 3;
+const SCREENSHOT_SETTLE_FRAMES: usize = 600;
 const SEARCH_URL: &'static str = "https://en.wikipedia.org/w/index.php?search=";
 
 struct TypedChars {
@@ -446,6 +447,13 @@ pub fn screenshot(address: &str, path: &str) -> Result<(), String> {
             None => break,
         };
         tab = try!(Tab::load(&url, &fonts, WIDTH as f32, HEIGHT as f32));
+    }
+    for _ in 0..SCREENSHOT_SETTLE_FRAMES {
+        if !tab.is_waiting_for_requests() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(FRAME));
+        tab.tick(&fonts, WIDTH as f32, HEIGHT as f32);
     }
     let height = min(max(tab.page.height.ceil() as usize, 1), HEIGHT * 8);
     let mut canvas = Canvas::new(WIDTH, height);

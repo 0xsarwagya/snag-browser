@@ -1,11 +1,14 @@
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread;
+
 use css::{self, Stylesheet};
 use dom::{Node, NodeKind};
 use font::Fonts;
 use html;
 use image::Images;
-use js::{QueuedScript, Runtime};
+use js::{HttpRequest, QueuedScript, Runtime};
 use layout::{self, Page};
-use net;
+use net::{self, Request, Response};
 use style::Styler;
 use url::Url;
 
@@ -19,6 +22,9 @@ pub struct Tab {
     images: Images,
     script: Runtime,
     navigation: Option<Url>,
+    finished_requests: Receiver<(usize, Result<Response, String>)>,
+    request_sender: Sender<(usize, Result<Response, String>)>,
+    pending_requests: usize,
     pub page: Page,
 }
 
@@ -28,6 +34,7 @@ impl Tab {
         let document = html::parse(&response.text());
         let script = Runtime::new();
         script.load(&document, &response.url);
+        let (request_sender, finished_requests) = channel();
         let mut tab = Tab {
             title: response.url.to_string(),
             styler: Styler::new(stylesheets(&document, &response.url)),
@@ -36,6 +43,9 @@ impl Tab {
             document: document,
             script: script,
             navigation: None,
+            finished_requests: finished_requests,
+            request_sender: request_sender,
+            pending_requests: 0,
             page: Page::blank(),
         };
         tab.settle();
@@ -55,6 +65,13 @@ impl Tab {
     }
 
     pub fn tick(&mut self, fonts: &Fonts, width: f32, height: f32) -> bool {
+        while let Ok((id, outcome)) = self.finished_requests.try_recv() {
+            self.pending_requests -= 1;
+            match outcome {
+                Ok(response) => self.script.finish_request(id, &response),
+                Err(_) => self.script.fail_request(id),
+            }
+        }
         self.script.tick();
         let has_changed = self.settle();
         if has_changed {
@@ -67,6 +84,32 @@ impl Tab {
         self.navigation.take()
     }
 
+    pub fn is_waiting_for_requests(&self) -> bool {
+        self.pending_requests > 0
+    }
+
+    fn start_request(&mut self, request: HttpRequest) {
+        self.pending_requests += 1;
+        let url = match self.url.join(&request.url) {
+            Ok(url) => url,
+            Err(error) => {
+                let _ = self.request_sender.send((request.id, Err(error)));
+                return;
+            }
+        };
+        let outgoing = Request {
+            method: request.method,
+            url: url,
+            headers: request.headers,
+            body: request.body.into_bytes(),
+        };
+        let sender = self.request_sender.clone();
+        let id = request.id;
+        thread::spawn(move || {
+            let _ = sender.send((id, net::send(outgoing)));
+        });
+    }
+
     pub fn relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
         let styled = self.styler.style(&self.document);
         self.page = layout::layout(&styled, fonts, &self.images, width, height);
@@ -74,6 +117,9 @@ impl Tab {
 
     fn settle(&mut self) -> bool {
         run_queued_scripts(&self.script, &self.url);
+        for request in self.script.take_requests() {
+            self.start_request(request);
+        }
         if let Some(target) = self.script.take_navigation() {
             self.navigation = self.url.join(&target).ok();
         }

@@ -822,6 +822,180 @@
     }
   })));
 
+  var pendingRequests = {};
+  var nextRequestId = 1;
+
+  function sendRequest(method, url, headers, body, handler) {
+    var id = nextRequestId++;
+    pendingRequests[id] = handler;
+    var headerLines = headers.entries().map(function (pair) { return pair[0] + ': ' + pair[1]; }).join('\n');
+    __snagRequest(String(id), method, String(url), headerLines, body === null || body === undefined ? '' : String(body));
+  }
+
+  function Headers(init) {
+    this._pairs = [];
+    if (init instanceof Headers) {
+      init = init.entries();
+    }
+    if (Array.isArray(init)) {
+      init.forEach(function (pair) { this.append(pair[0], pair[1]); }, this);
+    } else if (init) {
+      Object.keys(init).forEach(function (name) { this.append(name, init[name]); }, this);
+    }
+  }
+
+  Headers.prototype = {
+    append: function (name, value) {
+      this._pairs.push([String(name).toLowerCase(), String(value)]);
+    },
+    set: function (name, value) {
+      this.delete(name);
+      this.append(name, value);
+    },
+    delete: function (name) {
+      var key = String(name).toLowerCase();
+      this._pairs = this._pairs.filter(function (pair) { return pair[0] !== key; });
+    },
+    get: function (name) {
+      var key = String(name).toLowerCase();
+      var values = this._pairs.filter(function (pair) { return pair[0] === key; }).map(function (pair) { return pair[1]; });
+      return values.length ? values.join(', ') : null;
+    },
+    has: function (name) {
+      return this.get(name) !== null;
+    },
+    entries: function () {
+      return this._pairs.slice();
+    },
+    forEach: function (callback, self) {
+      this._pairs.forEach(function (pair) { callback.call(self, pair[1], pair[0], this); }, this);
+    }
+  };
+
+  function Response(body, init) {
+    init = init || {};
+    this._body = body === null || body === undefined ? '' : String(body);
+    this.status = init.status === undefined ? 200 : init.status;
+    this.statusText = init.statusText || '';
+    this.ok = this.status !== 0;
+    this.url = init.url || '';
+    this.headers = new Headers(init.headers);
+    this.redirected = false;
+    this.type = 'basic';
+    this.bodyUsed = false;
+  }
+
+  Response.prototype = {
+    text: function () {
+      this.bodyUsed = true;
+      return Promise.resolve(this._body);
+    },
+    json: function () {
+      return this.text().then(JSON.parse);
+    },
+    clone: function () {
+      return new Response(this._body, this);
+    }
+  };
+
+  function fetch(input, init) {
+    init = init || {};
+    var url = typeof input === 'object' && input.url ? input.url : String(input);
+    var method = String(init.method || 'GET').toUpperCase();
+    return new Promise(function (resolve, reject) {
+      sendRequest(method, url, new Headers(init.headers), init.body, {
+        finish: function (status, responseUrl, headers, text) {
+          resolve(new Response(text, { status: status, url: responseUrl, headers: headers }));
+        },
+        fail: function () {
+          reject(new TypeError('Failed to fetch'));
+        }
+      });
+    });
+  }
+
+  function XMLHttpRequest() {
+    this.readyState = 0;
+    this.status = 0;
+    this.statusText = '';
+    this.responseText = '';
+    this.response = '';
+    this.responseType = '';
+    this.responseURL = '';
+    this.timeout = 0;
+    this.withCredentials = false;
+    this.upload = extend(Object.prototype, EventTargetMembers);
+    this._requestHeaders = new Headers();
+    this._responseHeaders = new Headers();
+  }
+
+  XMLHttpRequest.prototype = extend(extend(Object.prototype, EventTargetMembers), {
+    open: function (method, url) {
+      this._method = String(method).toUpperCase();
+      this._url = String(url);
+      this._isAborted = false;
+      this._setReadyState(1);
+    },
+    setRequestHeader: function (name, value) {
+      this._requestHeaders.append(name, value);
+    },
+    send: function (body) {
+      var request = this;
+      sendRequest(this._method, this._url, this._requestHeaders, body, {
+        finish: function (status, responseUrl, headers, text) {
+          request._finish(status, responseUrl, headers, text);
+        },
+        fail: function () {
+          request._fire('error');
+          request._fire('loadend');
+        }
+      });
+    },
+    abort: function () {
+      this._isAborted = true;
+    },
+    getResponseHeader: function (name) {
+      return this._responseHeaders.get(name);
+    },
+    getAllResponseHeaders: function () {
+      return this._responseHeaders.entries().map(function (pair) { return pair[0] + ': ' + pair[1]; }).join('\r\n');
+    },
+    overrideMimeType: function () {},
+    _finish: function (status, responseUrl, headers, text) {
+      if (this._isAborted) {
+        return;
+      }
+      this.status = status;
+      this.responseURL = responseUrl;
+      this._responseHeaders = new Headers(headers);
+      this.responseText = text;
+      this.response = text;
+      if (this.responseType === 'json') {
+        try {
+          this.response = JSON.parse(text);
+        } catch (error) {
+          this.response = null;
+        }
+      }
+      this._setReadyState(2);
+      this._setReadyState(3);
+      this._setReadyState(4);
+      this._fire('load');
+      this._fire('loadend');
+    },
+    _setReadyState: function (state) {
+      this.readyState = state;
+      this._fire('readystatechange');
+    },
+    _fire: function (type) {
+      this.dispatchEvent(new Event(type));
+    }
+  });
+  ['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach(function (name, state) {
+    XMLHttpRequest[name] = state;
+    XMLHttpRequest.prototype[name] = state;
+  });
+
   var storage = {
     _items: {},
     getItem: function (key) {
@@ -855,6 +1029,10 @@
   global.localStorage = storage;
   global.sessionStorage = Object.create(storage);
   global.Event = Event;
+  global.fetch = fetch;
+  global.Headers = Headers;
+  global.Response = Response;
+  global.XMLHttpRequest = XMLHttpRequest;
   global.CustomEvent = Event;
   global.MouseEvent = Event;
   global.KeyboardEvent = Event;
@@ -928,6 +1106,20 @@
       var script = nodesById[id];
       if (script && script.getAttribute('src')) {
         script.dispatchEvent(new Event(hasLoaded ? 'load' : 'error'));
+      }
+    },
+    requestDone: function (id, status, url, headers, text) {
+      var handler = pendingRequests[id];
+      delete pendingRequests[id];
+      if (handler) {
+        handler.finish(status, url, headers, text);
+      }
+    },
+    requestFailed: function (id) {
+      var handler = pendingRequests[id];
+      delete pendingRequests[id];
+      if (handler) {
+        handler.fail();
       }
     },
     takeChanges: function () {
