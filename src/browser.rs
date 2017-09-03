@@ -194,6 +194,11 @@ impl Browser {
             self.edit_address(&typed);
             return;
         }
+        let has_focused_field = self.tab.as_ref().map_or(false, |tab| tab.has_focused_field());
+        if has_focused_field && !command {
+            self.type_into_page(&typed);
+            return;
+        }
         if self.window.is_key_pressed(Key::Escape, KeyRepeat::No) {
             self.should_quit = true;
         }
@@ -214,6 +219,34 @@ impl Browser {
                 _ => {}
             }
         }
+    }
+
+    fn type_into_page(&mut self, typed: &[char]) {
+        let text: String = typed.iter().cloned().filter(|c| !c.is_control()).collect();
+        let mut keys = Vec::new();
+        if self.window.is_key_pressed(Key::Backspace, KeyRepeat::Yes) {
+            keys.push("Backspace");
+        }
+        if self.window.is_key_pressed(Key::Enter, KeyRepeat::No) {
+            keys.push("Enter");
+        }
+        if self.window.is_key_pressed(Key::Escape, KeyRepeat::No) {
+            keys.push("Escape");
+        }
+        if text.is_empty() && keys.is_empty() {
+            return;
+        }
+        let viewport_height = self.viewport_height();
+        let width = self.canvas.width as f32;
+        if let Some(ref mut tab) = self.tab {
+            if !text.is_empty() {
+                tab.type_text(&text, &self.fonts, width, viewport_height);
+            }
+            for key in keys {
+                tab.press_key(key, &self.fonts, width, viewport_height);
+            }
+        }
+        self.generation += 1;
     }
 
     fn focus_address(&mut self) {

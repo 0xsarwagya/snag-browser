@@ -6,6 +6,8 @@
   var nodesById = {};
   var nextId = 1;
   var dirty = false;
+  var focusedElement = null;
+  var TEXT_INPUT_TYPES = ['', 'text', 'search', 'email', 'url', 'password', 'tel', 'number'];
   var timers = [];
   var nextTimerId = 1;
   var MAX_TIMERS_PER_TICK = 100;
@@ -130,6 +132,9 @@
     });
     if (includeIds) {
       markup += ' data-snag-id="' + node._id + '"';
+      if (node === focusedElement) {
+        markup += ' data-snag-focused=""';
+      }
     }
     markup += '>';
     if (VOID_ELEMENTS.indexOf(node.localName) >= 0) {
@@ -357,6 +362,59 @@
       this._stopped = true;
     }
   };
+
+  function isTextField(element) {
+    if (element.localName === 'textarea') {
+      return true;
+    }
+    var type = (element.getAttribute('type') || '').toLowerCase();
+    return element.localName === 'input' && TEXT_INPUT_TYPES.indexOf(type) >= 0;
+  }
+
+  function focusElement(element) {
+    if (focusedElement === element) {
+      return;
+    }
+    blurFocused();
+    focusedElement = element;
+    element.dispatchEvent(new Event('focus'));
+    element.dispatchEvent(new Event('focusin', { bubbles: true }));
+    markDirty();
+  }
+
+  function blurFocused() {
+    var element = focusedElement;
+    if (!element) {
+      return;
+    }
+    focusedElement = null;
+    element.dispatchEvent(new Event('blur'));
+    element.dispatchEvent(new Event('focusout', { bubbles: true }));
+    markDirty();
+  }
+
+  function activate(target) {
+    var control = target.closest('input, textarea, button, select');
+    if (control && isTextField(control)) {
+      focusElement(control);
+      return;
+    }
+    blurFocused();
+  }
+
+  function editFocused(edit) {
+    focusedElement.value = edit(focusedElement.value);
+    focusedElement.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function keyEvent(type, key) {
+    var event = new Event(type, { bubbles: true, cancelable: true });
+    event.key = key;
+    event.code = key.length === 1 ? 'Key' + key.toUpperCase() : key;
+    event.keyCode = { Enter: 13, Escape: 27, Backspace: 8, Tab: 9 }[key] || key.toUpperCase().charCodeAt(0);
+    event.which = event.keyCode;
+    return event;
+  }
 
   function inlineHandler(node, type) {
     if (typeof node['on' + type] === 'function') {
@@ -613,10 +671,25 @@
       }
     },
     get value() {
+      if (this.localName === 'textarea') {
+        return this.textContent;
+      }
+      if (this.localName === 'select') {
+        var options = this.querySelectorAll('option');
+        var chosen = options.filter(function (option) { return option.hasAttribute('selected'); })[0] || options[0];
+        return chosen ? chosen.value : '';
+      }
+      if (this.localName === 'option' && !this.hasAttribute('value')) {
+        return this.textContent.trim();
+      }
       return this.getAttribute('value') || '';
     },
     set value(text) {
-      this.setAttribute('value', text);
+      if (this.localName === 'textarea') {
+        this.textContent = text;
+      } else {
+        this.setAttribute('value', text);
+      }
     },
     get href() {
       return this.getAttribute('href') || '';
@@ -678,10 +751,20 @@
     getBoundingClientRect: function () {
       return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
     },
-    focus: function () {},
-    blur: function () {},
+    focus: function () {
+      if (isTextField(this)) {
+        focusElement(this);
+      }
+    },
+    blur: function () {
+      if (focusedElement === this) {
+        blurFocused();
+      }
+    },
     click: function () {
-      this.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+      if (this.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }))) {
+        activate(this);
+      }
     }
   });
 
@@ -789,6 +872,9 @@
     },
     get defaultView() {
       return global;
+    },
+    get activeElement() {
+      return focusedElement || this.body;
     },
     createElement: function (tag) {
       var element = register(Object.create(ElementPrototype));
@@ -1093,7 +1179,30 @@
       }
       var event = new Event('click', { bubbles: true, cancelable: true });
       target.dispatchEvent(event);
-      return event.defaultPrevented ? 'prevented' : '';
+      if (event.defaultPrevented) {
+        return 'prevented';
+      }
+      activate(target);
+      return '';
+    },
+    hasFocusedField: function () {
+      return focusedElement !== null;
+    },
+    typeText: function (text) {
+      if (focusedElement && focusedElement.dispatchEvent(keyEvent('keydown', text))) {
+        editFocused(function (value) { return value + text; });
+      }
+    },
+    pressKey: function (key) {
+      var target = focusedElement || document.body || document;
+      if (!target.dispatchEvent(keyEvent('keydown', key)) || !focusedElement) {
+        return;
+      }
+      if (key === 'Backspace') {
+        editFocused(function (value) { return value.slice(0, -1); });
+      } else if (key === 'Escape') {
+        blurFocused();
+      }
     },
     setUrl: function (url) {
       currentUrl = url;

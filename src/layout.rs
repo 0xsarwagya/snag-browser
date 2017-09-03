@@ -196,7 +196,7 @@ fn is_block_level(node: &StyledNode) -> bool {
 enum Item<'a> {
     Word(String, &'a ComputedStyle),
     Space(&'a ComputedStyle),
-    Field(String, &'a ComputedStyle),
+    Field(String, FieldTone, &'a ComputedStyle),
     Block(&'a StyledNode<'a>),
     Image(&'a StyledNode<'a>),
     Break,
@@ -251,9 +251,15 @@ fn is_word(item: &Item) -> bool {
 #[derive(Clone, Copy)]
 enum FragmentKind<'a> {
     Text,
-    Field,
+    Field(FieldTone),
     Block(&'a StyledNode<'a>),
     Image(&'a StyledNode<'a>),
+}
+
+#[derive(Clone, Copy)]
+enum FieldTone {
+    Value,
+    Placeholder,
 }
 
 struct Fragment<'a> {
@@ -834,7 +840,7 @@ impl<'f> Engine<'f> {
                 Item::Word(..) | Item::Field(..) | Item::Block(..) | Item::Image(..) => {
                     let (text, style, kind) = match *item {
                         Item::Word(ref text, style) => (text.clone(), style, FragmentKind::Text),
-                        Item::Field(ref text, style) => (text.clone(), style, FragmentKind::Field),
+                        Item::Field(ref text, tone, style) => (text.clone(), style, FragmentKind::Field(tone)),
                         Item::Block(node) => (String::new(), &node.style, FragmentKind::Block(node)),
                         Item::Image(node) if self.image_box(node, width).is_some() => {
                             (String::new(), &node.style, FragmentKind::Image(node))
@@ -849,7 +855,7 @@ impl<'f> Engine<'f> {
                     };
                     let item_width = match kind {
                         FragmentKind::Text => self.measure(&text, font_spec(style)),
-                        FragmentKind::Field => FIELD_WIDTH,
+                        FragmentKind::Field(_) => FIELD_WIDTH,
                         FragmentKind::Block(node) => self.inline_block_width(node, width),
                         FragmentKind::Image(node) => self.image_box(node, width).map_or(0.0, |(_, width, _)| width),
                     };
@@ -943,8 +949,8 @@ impl<'f> Engine<'f> {
                 self.layer.hits.push(area(cursor, y, fragment.width, height, node_id));
             }
             match fragment.kind {
-                FragmentKind::Field => {
-                    self.field(&fragment, cursor, y, height, baseline);
+                FragmentKind::Field(tone) => {
+                    self.field(&fragment, tone, cursor, y, height, baseline);
                     cursor += fragment.width;
                     continue;
                 }
@@ -985,7 +991,7 @@ impl<'f> Engine<'f> {
         height
     }
 
-    fn field(&mut self, fragment: &Fragment, x: f32, y: f32, height: f32, baseline: f32) {
+    fn field(&mut self, fragment: &Fragment, tone: FieldTone, x: f32, y: f32, height: f32, baseline: f32) {
         let font = font_spec(fragment.style);
         let mut text = fragment.text.clone();
         while !text.is_empty() && self.measure(&text, font) > fragment.width - FIELD_PADDING * 2.0 {
@@ -998,7 +1004,10 @@ impl<'f> Engine<'f> {
             baseline: baseline,
             text: text,
             font: font,
-            color: Color::rgb(117, 117, 117),
+            color: match tone {
+                FieldTone::Value => Color::rgb(0, 0, 0),
+                FieldTone::Placeholder => Color::rgb(117, 117, 117),
+            },
         });
     }
 
@@ -1070,7 +1079,19 @@ fn collect_input<'a>(element: &Element, style: &'a ComputedStyle, items: &mut Ve
         "submit" | "button" | "reset" => {
             items.push(Item::Word(format!("[{}]", value.unwrap_or("Submit".to_string())), style))
         }
-        _ => items.push(Item::Field(value.or(attribute("placeholder")).unwrap_or(String::new()), style)),
+        _ => {
+            let is_focused = element.attributes.contains_key("data-snag-focused");
+            let (shown, tone) = match value {
+                Some(ref text) if !text.is_empty() && input_type == "password" => {
+                    (text.chars().map(|_| '\u{2022}').collect(), FieldTone::Value)
+                }
+                Some(ref text) if !text.is_empty() => (text.clone(), FieldTone::Value),
+                _ if is_focused => (String::new(), FieldTone::Value),
+                _ => (attribute("placeholder").unwrap_or(String::new()), FieldTone::Placeholder),
+            };
+            let caret = if is_focused { "|" } else { "" };
+            items.push(Item::Field(format!("{}{}", shown, caret), tone, style))
+        }
     }
 }
 

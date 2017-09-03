@@ -25,6 +25,7 @@ pub struct Tab {
     finished_requests: Receiver<(usize, Result<Response, String>)>,
     request_sender: Sender<(usize, Result<Response, String>)>,
     pending_requests: usize,
+    has_focused_field: bool,
     pub page: Page,
 }
 
@@ -46,6 +47,7 @@ impl Tab {
             finished_requests: finished_requests,
             request_sender: request_sender,
             pending_requests: 0,
+            has_focused_field: false,
             page: Page::blank(),
         };
         tab.settle();
@@ -58,10 +60,30 @@ impl Tab {
 
     pub fn click(&mut self, node_id: usize, fonts: &Fonts, width: f32, height: f32) -> bool {
         let is_prevented = self.script.click(node_id);
+        self.has_focused_field = self.script.has_focused_field();
+        self.settle_and_relayout(fonts, width, height);
+        is_prevented
+    }
+
+    pub fn has_focused_field(&self) -> bool {
+        self.has_focused_field
+    }
+
+    pub fn type_text(&mut self, text: &str, fonts: &Fonts, width: f32, height: f32) {
+        self.script.type_text(text);
+        self.settle_and_relayout(fonts, width, height);
+    }
+
+    pub fn press_key(&mut self, key: &str, fonts: &Fonts, width: f32, height: f32) {
+        self.script.press_key(key);
+        self.has_focused_field = self.script.has_focused_field();
+        self.settle_and_relayout(fonts, width, height);
+    }
+
+    fn settle_and_relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
         if self.settle() {
             self.relayout(fonts, width, height);
         }
-        is_prevented
     }
 
     pub fn tick(&mut self, fonts: &Fonts, width: f32, height: f32) -> bool {

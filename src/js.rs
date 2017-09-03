@@ -191,6 +191,18 @@ impl Runtime {
         }
     }
 
+    pub fn has_focused_field(&self) -> bool {
+        self.evaluate("__snag.hasFocusedField()", "snag:focus").map(|answer| answer == "true").unwrap_or(false)
+    }
+
+    pub fn type_text(&self, text: &str) {
+        self.report(self.evaluate(&format!("__snag.typeText({})", dom::json_string(text)), "snag:keys"));
+    }
+
+    pub fn press_key(&self, key: &str) {
+        self.report(self.evaluate(&format!("__snag.pressKey({})", dom::json_string(key)), "snag:keys"));
+    }
+
     pub fn take_changes(&self) -> Option<Node> {
         match self.evaluate("__snag.takeChanges()", "snag:sync") {
             Ok(ref markup) if !markup.is_empty() => Some(html::parse(markup)),
@@ -497,6 +509,16 @@ mod tests {
         let request = runtime.take_requests().remove(0);
         runtime.run(&format!("__snag.requestDone({}, 200, '/data', [], 'arrived')", request.id), "test");
         assert_eq!(runtime.take_changes().unwrap().text_content(), "arrived");
+    }
+
+    #[test]
+    fn typing_edits_the_focused_field() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<input id=query value=snag>"), &Url::parse("http://example.com/").unwrap());
+        runtime.run("document.getElementById('query').focus()", "test");
+        runtime.type_text("s!");
+        runtime.press_key("Backspace");
+        assert_eq!(runtime.evaluate("document.getElementById('query').value", "test").unwrap(), "snags");
     }
 
     #[test]
