@@ -6,13 +6,14 @@ use dom::{Node, NodeKind};
 use font::Fonts;
 use html;
 use image::Images;
-use js::{HttpRequest, QueuedScript, Runtime};
+use js::{HttpRequest, Navigation, QueuedScript, Runtime};
 use layout::{self, Page};
 use net::{self, Request, Response};
 use style::Styler;
 use url::Url;
 
 const MAX_SCRIPT_ROUNDS: usize = 32;
+const FORM_CONTENT_TYPE: &'static str = "application/x-www-form-urlencoded";
 
 pub struct Tab {
     pub url: Url,
@@ -21,7 +22,7 @@ pub struct Tab {
     styler: Styler,
     images: Images,
     script: Runtime,
-    navigation: Option<Url>,
+    navigation: Option<Request>,
     finished_requests: Receiver<(usize, Result<Response, String>)>,
     request_sender: Sender<(usize, Result<Response, String>)>,
     pending_requests: usize,
@@ -30,8 +31,8 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn load(url: &Url, fonts: &Fonts, width: f32, height: f32) -> Result<Tab, String> {
-        let response = try!(net::fetch(url));
+    pub fn load(request: &Request, fonts: &Fonts, width: f32, height: f32) -> Result<Tab, String> {
+        let response = try!(net::send(request.clone()));
         let document = html::parse(&response.text());
         let script = Runtime::new();
         script.load(&document, &response.url);
@@ -102,8 +103,22 @@ impl Tab {
         has_changed
     }
 
-    pub fn take_navigation(&mut self) -> Option<Url> {
+    pub fn take_navigation(&mut self) -> Option<Request> {
         self.navigation.take()
+    }
+
+    fn navigation_request(&self, navigation: Navigation) -> Option<Request> {
+        let url = match self.url.join(&navigation.url) {
+            Ok(url) => url,
+            Err(_) => return None,
+        };
+        let mut request = Request::get(&url);
+        if let Some(body) = navigation.post_body {
+            request.method = "POST".to_string();
+            request.headers.push(("Content-Type".to_string(), FORM_CONTENT_TYPE.to_string()));
+            request.body = body.into_bytes();
+        }
+        Some(request)
     }
 
     pub fn is_waiting_for_requests(&self) -> bool {
@@ -142,8 +157,8 @@ impl Tab {
         for request in self.script.take_requests() {
             self.start_request(request);
         }
-        if let Some(target) = self.script.take_navigation() {
-            self.navigation = self.url.join(&target).ok();
+        if let Some(navigation) = self.script.take_navigation() {
+            self.navigation = self.navigation_request(navigation);
         }
         if let Some(pushed) = self.script.take_pushed_url() {
             if let Ok(url) = self.url.join(&pushed) {

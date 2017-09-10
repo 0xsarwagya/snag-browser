@@ -10,6 +10,7 @@ use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, Wind
 
 use css::Color;
 use font::{Fonts, FontSpec};
+use net::Request;
 use paint::{Canvas, Command};
 use tab::Tab;
 use url::{self, Url};
@@ -123,19 +124,27 @@ impl Browser {
     }
 
     fn navigate(&mut self, url: Url) {
+        self.navigate_to(Request::get(&url));
+    }
+
+    fn navigate_to(&mut self, request: Request) {
         if let Some(current) = self.current_url() {
             self.history.push(current);
         }
         self.forward.clear();
-        self.load(url);
+        self.load_request(request);
     }
 
     fn load(&mut self, url: Url) {
-        self.address = url.to_string();
-        self.message = format!("Loading {}\u{2026}", url);
+        self.load_request(Request::get(&url));
+    }
+
+    fn load_request(&mut self, request: Request) {
+        self.address = request.url.to_string();
+        self.message = format!("Loading {}\u{2026}", request.url);
         self.render();
         let viewport_height = self.viewport_height();
-        match Tab::load(&url, &self.fonts, self.canvas.width as f32, viewport_height) {
+        match Tab::load(&request, &self.fonts, self.canvas.width as f32, viewport_height) {
             Ok(tab) => {
                 self.address = tab.url.to_string();
                 self.message.clear();
@@ -331,8 +340,8 @@ impl Browser {
 
     fn follow_script_navigation(&mut self) {
         let navigation = self.tab.as_mut().and_then(|tab| tab.take_navigation());
-        if let Some(url) = navigation {
-            self.navigate(url);
+        if let Some(request) = navigation {
+            self.navigate_to(request);
             return;
         }
         let tab_address = self.tab.as_ref().map(|tab| tab.url.to_string());
@@ -471,15 +480,15 @@ fn text(x: f32, baseline: f32, content: String, font: FontSpec, color: Color) ->
 }
 
 pub fn screenshot(address: &str, path: &str) -> Result<(), String> {
-    let mut url = try!(Url::parse(address));
+    let url = try!(Url::parse(address));
     let fonts = Fonts::new();
-    let mut tab = try!(Tab::load(&url, &fonts, WIDTH as f32, HEIGHT as f32));
+    let mut tab = try!(Tab::load(&Request::get(&url), &fonts, WIDTH as f32, HEIGHT as f32));
     for _ in 0..MAX_SCRIPT_REDIRECTS {
-        url = match tab.take_navigation() {
-            Some(next) => next,
+        let request = match tab.take_navigation() {
+            Some(request) => request,
             None => break,
         };
-        tab = try!(Tab::load(&url, &fonts, WIDTH as f32, HEIGHT as f32));
+        tab = try!(Tab::load(&request, &fonts, WIDTH as f32, HEIGHT as f32));
     }
     for _ in 0..SCREENSHOT_SETTLE_FRAMES {
         if !tab.is_waiting_for_requests() {

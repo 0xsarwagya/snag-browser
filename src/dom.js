@@ -393,6 +393,57 @@
     markDirty();
   }
 
+  function isSubmitButton(control) {
+    var type = (control.getAttribute('type') || '').toLowerCase();
+    if (control.localName === 'button') {
+      return type === '' || type === 'submit';
+    }
+    return control.localName === 'input' && (type === 'submit' || type === 'image');
+  }
+
+  function formFields(form, submitter) {
+    var fields = [];
+    form.querySelectorAll('input, textarea, select, button').forEach(function (control) {
+      var name = control.getAttribute('name');
+      var type = (control.getAttribute('type') || '').toLowerCase();
+      var isButton = control.localName === 'button' || ['submit', 'button', 'reset', 'image'].indexOf(type) >= 0;
+      if (!name || control.hasAttribute('disabled') || type === 'file' || (isButton && control !== submitter)) {
+        return;
+      }
+      var isBox = type === 'checkbox' || type === 'radio';
+      fields.push([name, isBox && !control.hasAttribute('value') ? 'on' : control.value]);
+    });
+    return fields;
+  }
+
+  function encodeFormValue(text) {
+    return encodeURIComponent(text).replace(/%20/g, '+');
+  }
+
+  function submitForm(form, submitter) {
+    var formAttribute = function (name) {
+      return (submitter && submitter.getAttribute('form' + name)) || form.getAttribute(name);
+    };
+    var method = (formAttribute('method') || 'get').toLowerCase();
+    var action = formAttribute('action') || currentUrl;
+    var body = formFields(form, submitter).map(function (pair) {
+      return encodeFormValue(pair[0]) + '=' + encodeFormValue(pair[1]);
+    }).join('&');
+    if (method === 'post') {
+      __snagSubmit(String(action), body);
+    } else {
+      navigate(String(action).replace(/[?#].*$/, '') + '?' + body);
+    }
+  }
+
+  function requestSubmit(form, submitter) {
+    var event = new Event('submit', { bubbles: true, cancelable: true });
+    event.submitter = submitter || null;
+    if (form.dispatchEvent(event)) {
+      submitForm(form, submitter);
+    }
+  }
+
   function activate(target) {
     var control = target.closest('input, textarea, button, select');
     if (control && isTextField(control)) {
@@ -400,6 +451,10 @@
       return;
     }
     blurFocused();
+    var form = control && control.closest('form');
+    if (form && isSubmitButton(control)) {
+      requestSubmit(form, control);
+    }
   }
 
   function editFocused(edit) {
@@ -747,6 +802,15 @@
         this.childNodes.forEach(function (child) { copy.appendChild(child.cloneNode(true)); });
       }
       return copy;
+    },
+    get elements() {
+      return this.querySelectorAll('input, textarea, select, button');
+    },
+    submit: function () {
+      submitForm(this, null);
+    },
+    requestSubmit: function (submitter) {
+      requestSubmit(this, submitter);
     },
     getBoundingClientRect: function () {
       return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
@@ -1198,10 +1262,15 @@
       if (!target.dispatchEvent(keyEvent('keydown', key)) || !focusedElement) {
         return;
       }
+      var form = focusedElement.closest('form');
       if (key === 'Backspace') {
         editFocused(function (value) { return value.slice(0, -1); });
       } else if (key === 'Escape') {
         blurFocused();
+      } else if (key === 'Enter' && focusedElement.localName === 'textarea') {
+        editFocused(function (value) { return value + '\n'; });
+      } else if (key === 'Enter' && form) {
+        requestSubmit(form, null);
       }
     },
     setUrl: function (url) {

@@ -78,11 +78,16 @@ pub struct HttpRequest {
     pub body: String,
 }
 
+pub struct Navigation {
+    pub url: String,
+    pub post_body: Option<String>,
+}
+
 #[derive(Default)]
 struct Host {
     scripts: Vec<QueuedScript>,
     requests: Vec<HttpRequest>,
-    navigation: Option<String>,
+    navigation: Option<Navigation>,
     pushed_url: Option<String>,
 }
 
@@ -109,6 +114,7 @@ impl Runtime {
         runtime.define("__snagParseHtml", parse_html);
         runtime.define("__snagQueueScript", queue_script);
         runtime.define("__snagNavigate", navigate);
+        runtime.define("__snagSubmit", submit);
         runtime.define("__snagRequest", request);
         runtime.define("__snagPushUrl", push_url);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
@@ -150,7 +156,7 @@ impl Runtime {
         self.report(self.evaluate(&format!("__snag.requestFailed({})", id), "snag:request"));
     }
 
-    pub fn take_navigation(&self) -> Option<String> {
+    pub fn take_navigation(&self) -> Option<Navigation> {
         self.host.borrow_mut().navigation.take()
     }
 
@@ -383,7 +389,29 @@ extern "C" fn navigate(context: JSContextRef,
                        _exception: *mut JSValueRef)
                        -> JSValueRef {
     unsafe {
-        host(context).borrow_mut().navigation = arguments(context, count, values).into_iter().next();
+        let url = arguments(context, count, values).into_iter().next().unwrap_or(String::new());
+        host(context).borrow_mut().navigation = Some(Navigation {
+            url: url,
+            post_body: None,
+        });
+        JSValueMakeUndefined(context)
+    }
+}
+
+extern "C" fn submit(context: JSContextRef,
+                     _function: JSObjectRef,
+                     _this: JSObjectRef,
+                     count: usize,
+                     values: *const JSValueRef,
+                     _exception: *mut JSValueRef)
+                     -> JSValueRef {
+    unsafe {
+        let mut fields = arguments(context, count, values).into_iter();
+        let url = fields.next().unwrap_or(String::new());
+        host(context).borrow_mut().navigation = Some(Navigation {
+            url: url,
+            post_body: Some(fields.next().unwrap_or(String::new())),
+        });
         JSValueMakeUndefined(context)
     }
 }
@@ -496,7 +524,7 @@ mod tests {
         let runtime = Runtime::new();
         runtime.load(&html::parse("<p>here</p>"), &Url::parse("http://example.com/").unwrap());
         runtime.run("location.href = '/next'", "test");
-        assert_eq!(runtime.take_navigation(), Some("/next".to_string()));
+        assert_eq!(runtime.take_navigation().map(|navigation| navigation.url), Some("/next".to_string()));
     }
 
     #[test]
@@ -519,6 +547,17 @@ mod tests {
         runtime.type_text("s!");
         runtime.press_key("Backspace");
         assert_eq!(runtime.evaluate("document.getElementById('query').value", "test").unwrap(), "snags");
+    }
+
+    #[test]
+    fn enter_submits_the_form_as_a_query() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<form action=/search><input name=q value='rust 1.9'></form>"),
+                     &Url::parse("http://example.com/").unwrap());
+        runtime.run("document.querySelector('input').focus()", "test");
+        runtime.press_key("Enter");
+        assert_eq!(runtime.take_navigation().map(|navigation| navigation.url),
+                   Some("/search?q=rust+1.9".to_string()));
     }
 
     #[test]
