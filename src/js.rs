@@ -561,6 +561,16 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_label_toggles_its_checkbox() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<label id=label><input type=checkbox id=box> News</label>"),
+                     &Url::parse("http://example.com/").unwrap());
+        let node_id = runtime.evaluate("document.getElementById('label')._id", "test").unwrap();
+        runtime.click(node_id.parse().unwrap());
+        assert_eq!(runtime.evaluate("document.getElementById('box').checked", "test").unwrap(), "true");
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }

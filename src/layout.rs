@@ -1074,8 +1074,16 @@ fn collect_input<'a>(element: &Element, style: &'a ComputedStyle, items: &mut Ve
     let value = attribute("value");
     match &input_type[..] {
         "hidden" => {}
-        "checkbox" => items.push(Item::Word("\u{2610}".to_string(), style)),
-        "radio" => items.push(Item::Word("\u{25cb}".to_string(), style)),
+        "checkbox" | "radio" => {
+            let is_checked = element.attributes.contains_key("checked");
+            let mark = match (&input_type[..], is_checked) {
+                ("checkbox", true) => "\u{2611}",
+                ("checkbox", false) => "\u{2610}",
+                (_, true) => "\u{25c9}",
+                (_, false) => "\u{25cb}",
+            };
+            items.push(Item::Word(mark.to_string(), style))
+        }
         "submit" | "button" | "reset" => {
             items.push(Item::Word(format!("[{}]", value.unwrap_or("Submit".to_string())), style))
         }

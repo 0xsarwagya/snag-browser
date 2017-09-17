@@ -444,8 +444,45 @@
     }
   }
 
+  function labelledControl(target) {
+    var label = target.closest('label');
+    if (!label) {
+      return null;
+    }
+    var id = label.getAttribute('for');
+    return id ? document.getElementById(id) : label.querySelector('input, textarea, select, button');
+  }
+
+  function toggleBox(box) {
+    var type = (box.getAttribute('type') || '').toLowerCase();
+    if (type === 'radio') {
+      var name = box.getAttribute('name');
+      var scope = box.closest('form') || document;
+      scope.querySelectorAll('input[type=radio]').forEach(function (other) {
+        if (other !== box && name && other.getAttribute('name') === name) {
+          other.checked = false;
+        }
+      });
+      box.checked = true;
+    } else {
+      box.checked = !box.checked;
+    }
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function isBox(control) {
+    var type = (control.getAttribute('type') || '').toLowerCase();
+    return control.localName === 'input' && (type === 'checkbox' || type === 'radio');
+  }
+
   function activate(target) {
-    var control = target.closest('input, textarea, button, select');
+    var control = target.closest('input, textarea, button, select') || labelledControl(target);
+    if (control && isBox(control)) {
+      blurFocused();
+      toggleBox(control);
+      return;
+    }
     if (control && isTextField(control)) {
       focusElement(control);
       return;
@@ -714,6 +751,26 @@
         this._style = new Style(this._attributes.style);
       }
       return this._style;
+    },
+    get checked() {
+      return this.hasAttribute('checked');
+    },
+    set checked(isChecked) {
+      if (isChecked) {
+        this.setAttribute('checked', '');
+      } else {
+        this.removeAttribute('checked');
+      }
+    },
+    get disabled() {
+      return this.hasAttribute('disabled');
+    },
+    set disabled(isDisabled) {
+      if (isDisabled) {
+        this.setAttribute('disabled', '');
+      } else {
+        this.removeAttribute('disabled');
+      }
     },
     get hidden() {
       return this.hasAttribute('hidden');
