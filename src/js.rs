@@ -571,6 +571,15 @@ mod tests {
     }
 
     #[test]
+    fn unchecked_boxes_stay_out_of_submissions() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<form action=/s><input name=q value=a><input type=checkbox name=all></form>"),
+                     &Url::parse("http://example.com/").unwrap());
+        runtime.run("document.querySelector('form').submit()", "test");
+        assert_eq!(runtime.take_navigation().map(|navigation| navigation.url), Some("/s?q=a".to_string()));
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }

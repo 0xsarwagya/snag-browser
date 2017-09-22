@@ -411,6 +411,9 @@
         return;
       }
       var isBox = type === 'checkbox' || type === 'radio';
+      if (isBox && !control.checked) {
+        return;
+      }
       fields.push([name, isBox && !control.hasAttribute('value') ? 'on' : control.value]);
     });
     return fields;
