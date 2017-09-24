@@ -580,6 +580,12 @@ mod tests {
     }
 
     #[test]
+    fn missing_pages_are_not_ok() {
+        let runtime = Runtime::new();
+        assert_eq!(runtime.evaluate("new Response('', { status: 404 }).ok", "test").unwrap(), "false");
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }

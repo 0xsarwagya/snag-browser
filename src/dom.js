@@ -1087,7 +1087,7 @@
     this._body = body === null || body === undefined ? '' : String(body);
     this.status = init.status === undefined ? 200 : init.status;
     this.statusText = init.statusText || '';
-    this.ok = this.status !== 0;
+    this.ok = this.status >= 200 && this.status < 300;
     this.url = init.url || '';
     this.headers = new Headers(init.headers);
     this.redirected = false;
