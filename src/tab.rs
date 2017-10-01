@@ -121,6 +121,22 @@ impl Tab {
         Some(request)
     }
 
+    pub fn go_to_fragment(&mut self, url: Url) -> Option<f32> {
+        self.script.set_url(&url);
+        self.script.dispatch_window_event("hashchange");
+        self.url = url;
+        self.settle();
+        self.fragment_top()
+    }
+
+    pub fn fragment_top(&self) -> Option<f32> {
+        let fragment = match self.url.fragment {
+            Some(ref fragment) => fragment,
+            None => return None,
+        };
+        find_anchor(&self.document, fragment).and_then(|node_id| self.page.content.node_top(node_id))
+    }
+
     pub fn is_waiting_for_requests(&self) -> bool {
         self.pending_requests > 0
     }
@@ -232,5 +248,39 @@ fn run_queued_script(script: &Runtime, base: &Url, request: &QueuedScript) {
     match source {
         Ok(response) => script.run_queued(request, &response.url.to_string(), &response.text()),
         Err(_) => script.fail_queued(request),
+    }
+}
+
+fn find_anchor(node: &Node, fragment: &str) -> Option<usize> {
+    if let NodeKind::Element(ref element) = node.kind {
+        let is_named_anchor = element.tag == "a" && element.attributes.get("name").map_or(false, |name| name == fragment);
+        if element.id().map_or(false, |id| id == fragment) || is_named_anchor {
+            return element.attributes.get("data-snag-id").and_then(|id| id.parse().ok());
+        }
+    }
+    node.children.iter().filter_map(|child| find_anchor(child, fragment)).next()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+    use std::fs::File;
+    use std::io::Write;
+
+    use super::Tab;
+    use font::Fonts;
+    use net::Request;
+    use url::Url;
+
+    #[test]
+    fn finds_the_top_of_a_fragment_target() {
+        let path = env::temp_dir().join("snag-fragment-test.html");
+        File::create(&path)
+            .unwrap()
+            .write_all(b"<body><div style='height: 2000px'></div><h2 id=history>History</h2></body>")
+            .unwrap();
+        let url = Url::parse(&format!("file://{}#history", path.display())).unwrap();
+        let tab = Tab::load(&Request::get(&url), &Fonts::new(), 800.0, 600.0).unwrap();
+        assert!(tab.fragment_top().unwrap() >= 2000.0);
     }
 }

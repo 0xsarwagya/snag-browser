@@ -6,11 +6,13 @@ pub struct Url {
     pub host: String,
     pub port: u16,
     pub path: String,
+    pub fragment: Option<String>,
 }
 
 impl Url {
     pub fn parse(input: &str) -> Result<Url, String> {
-        let input = input.trim();
+        let trimmed = input.trim();
+        let (input, fragment) = split_fragment(trimmed);
         let (scheme, rest) = match input.find("://") {
             Some(index) => (input[..index].to_lowercase(), &input[index + 3..]),
             None => ("http".to_string(), input),
@@ -21,6 +23,7 @@ impl Url {
                 host: String::new(),
                 port: 0,
                 path: rest.to_string(),
+                fragment: fragment,
             });
         }
         let default_port = match &scheme[..] {
@@ -53,7 +56,8 @@ impl Url {
             scheme: scheme,
             host: host.to_lowercase(),
             port: port,
-            path: strip_fragment(&path).to_string(),
+            path: path,
+            fragment: fragment,
         })
     }
 
@@ -66,10 +70,14 @@ impl Url {
             return Url::parse(&format!("{}:{}", self.scheme, href));
         }
         let mut joined = self.clone();
-        if href.starts_with('#') || href.is_empty() {
+        if href.is_empty() {
             return Ok(joined);
         }
-        let href = strip_fragment(href);
+        let (href, fragment) = split_fragment(href);
+        joined.fragment = fragment;
+        if href.is_empty() {
+            return Ok(joined);
+        }
         joined.path = if href.starts_with('/') {
             normalize(href)
         } else if href.starts_with('?') {
@@ -88,6 +96,14 @@ impl Url {
         Ok(joined)
     }
 
+    pub fn without_fragment(&self) -> Url {
+        Url { fragment: None, ..self.clone() }
+    }
+
+    pub fn is_same_document(&self, other: &Url) -> bool {
+        self.without_fragment() == other.without_fragment()
+    }
+
     pub fn is_default_port(&self) -> bool {
         (self.scheme == "http" && self.port == 80) || (self.scheme == "https" && self.port == 443)
     }
@@ -95,13 +111,14 @@ impl Url {
 
 impl fmt::Display for Url {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let fragment = self.fragment.as_ref().map_or(String::new(), |fragment| format!("#{}", fragment));
         if self.scheme == "file" {
-            return write!(f, "file://{}", self.path);
+            return write!(f, "file://{}{}", self.path, fragment);
         }
         if self.is_default_port() {
-            write!(f, "{}://{}{}", self.scheme, self.host, self.path)
+            write!(f, "{}://{}{}{}", self.scheme, self.host, self.path, fragment)
         } else {
-            write!(f, "{}://{}:{}{}", self.scheme, self.host, self.port, self.path)
+            write!(f, "{}://{}:{}{}{}", self.scheme, self.host, self.port, self.path, fragment)
         }
     }
 }
@@ -118,10 +135,10 @@ pub fn encode_query(text: &str) -> String {
     encoded
 }
 
-fn strip_fragment(path: &str) -> &str {
-    match path.find('#') {
-        Some(index) => &path[..index],
-        None => path,
+fn split_fragment(text: &str) -> (&str, Option<String>) {
+    match text.find('#') {
+        Some(index) => (&text[..index], Some(text[index + 1..].to_string())),
+        None => (text, None),
     }
 }
 
@@ -154,9 +171,15 @@ mod tests {
     use super::Url;
 
     #[test]
+    fn splits_off_the_fragment() {
+        let url = Url::parse("http://example.com/page?x=1#History").unwrap();
+        assert_eq!((url.fragment, url.path), (Some("History".to_string()), "/page?x=1".to_string()));
+    }
+
+    #[test]
     fn parses_host_port_and_path() {
         let url = Url::parse("http://Example.com:8080/a/b?q=1#top").unwrap();
-        assert_eq!(url.to_string(), "http://example.com:8080/a/b?q=1");
+        assert_eq!(url.to_string(), "http://example.com:8080/a/b?q=1#top");
     }
 
     #[test]

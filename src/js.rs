@@ -164,6 +164,11 @@ impl Runtime {
         self.host.borrow_mut().pushed_url.take()
     }
 
+    pub fn dispatch_window_event(&self, event_type: &str) {
+        let source = format!("window.dispatchEvent(new Event({}))", dom::json_string(event_type));
+        self.report(self.evaluate(&source, "snag:event"));
+    }
+
     pub fn set_url(&self, url: &Url) {
         let source = format!("__snag.setUrl({})", dom::json_string(&url.to_string()));
         self.report(self.evaluate(&source, "snag:url"));

@@ -70,6 +70,14 @@ impl Layer {
         self.links.iter().rev().find(|area| area.contains(x, y)).map(|area| &area.target[..])
     }
 
+    pub fn node_top(&self, node_id: usize) -> Option<f32> {
+        self.hits
+            .iter()
+            .filter(|area| area.target == node_id)
+            .map(|area| area.y)
+            .fold(None, min_of)
+    }
+
     pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
         self.hits.iter().rev().find(|area| area.contains(x, y)).map(|area| area.target)
     }

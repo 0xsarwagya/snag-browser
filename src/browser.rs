@@ -128,11 +128,28 @@ impl Browser {
     }
 
     fn navigate_to(&mut self, request: Request) {
-        if let Some(current) = self.current_url() {
-            self.history.push(current);
+        let current = self.current_url();
+        if let Some(ref current) = current {
+            self.history.push(current.clone());
         }
         self.forward.clear();
-        self.load_request(request);
+        let is_fragment_change = request.method == "GET" && request.url.fragment.is_some() &&
+                                 current.map_or(false, |current| current.is_same_document(&request.url));
+        if is_fragment_change {
+            self.go_to_fragment(request.url);
+        } else {
+            self.load_request(request);
+        }
+    }
+
+    fn go_to_fragment(&mut self, url: Url) {
+        self.address = url.to_string();
+        let top = self.tab.as_mut().and_then(|tab| tab.go_to_fragment(url));
+        if let Some(top) = top {
+            self.scroll_y = 0.0;
+            self.scroll_by(top);
+        }
+        self.generation += 1;
     }
 
     fn load(&mut self, url: Url) {
@@ -149,7 +166,9 @@ impl Browser {
                 self.address = tab.url.to_string();
                 self.message.clear();
                 self.scroll_y = 0.0;
+                let fragment_top = tab.fragment_top();
                 self.tab = Some(tab);
+                self.scroll_by(fragment_top.unwrap_or(0.0));
                 self.generation += 1;
             }
             Err(error) => self.message = error,
