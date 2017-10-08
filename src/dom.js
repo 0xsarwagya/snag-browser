@@ -8,6 +8,8 @@
   var dirty = false;
   var focusedElement = null;
   var TEXT_INPUT_TYPES = ['', 'text', 'search', 'email', 'url', 'password', 'tel', 'number'];
+  var boxes = {};
+  var viewport = { width: 1024, height: 640, pageHeight: 0, scrollY: 0 };
   var timers = [];
   var nextTimerId = 1;
   var MAX_TIMERS_PER_TICK = 100;
@@ -511,6 +513,18 @@
     return event;
   }
 
+  function boxOf(element) {
+    return boxes[element._id] || { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  function isViewportElement(element) {
+    return element === document.documentElement || element === document.body;
+  }
+
+  function scrollWindowTo(y) {
+    __snagScrollTo(String(Math.max(0, Number(y) || 0)));
+  }
+
   function inlineHandler(node, type) {
     if (typeof node['on' + type] === 'function') {
       return node['on' + type];
@@ -873,7 +887,59 @@
       requestSubmit(this, submitter);
     },
     getBoundingClientRect: function () {
-      return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      var box = boxOf(this);
+      var top = box.y - viewport.scrollY;
+      return {
+        x: box.x,
+        y: top,
+        left: box.x,
+        top: top,
+        right: box.x + box.width,
+        bottom: top + box.height,
+        width: box.width,
+        height: box.height
+      };
+    },
+    getClientRects: function () {
+      return [this.getBoundingClientRect()];
+    },
+    get offsetWidth() {
+      return boxOf(this).width;
+    },
+    get offsetHeight() {
+      return boxOf(this).height;
+    },
+    get offsetTop() {
+      return boxOf(this).y;
+    },
+    get offsetLeft() {
+      return boxOf(this).x;
+    },
+    get offsetParent() {
+      return this.parentElement;
+    },
+    get clientWidth() {
+      return isViewportElement(this) ? viewport.width : boxOf(this).width;
+    },
+    get clientHeight() {
+      return isViewportElement(this) ? viewport.height : boxOf(this).height;
+    },
+    get scrollWidth() {
+      return boxOf(this).width;
+    },
+    get scrollHeight() {
+      return isViewportElement(this) ? viewport.pageHeight : boxOf(this).height;
+    },
+    get scrollTop() {
+      return isViewportElement(this) ? viewport.scrollY : 0;
+    },
+    set scrollTop(y) {
+      if (isViewportElement(this)) {
+        scrollWindowTo(y);
+      }
+    },
+    scrollIntoView: function () {
+      scrollWindowTo(boxOf(this).y);
     },
     focus: function () {
       if (isTextField(this)) {
@@ -1278,8 +1344,24 @@
   global.matchMedia = function () {
     return { matches: false, addListener: function () {}, removeListener: function () {} };
   };
-  global.innerWidth = 1024;
-  global.innerHeight = 640;
+  ['innerWidth', 'outerWidth'].forEach(function (name) {
+    Object.defineProperty(global, name, { get: function () { return viewport.width; } });
+  });
+  ['innerHeight', 'outerHeight'].forEach(function (name) {
+    Object.defineProperty(global, name, { get: function () { return viewport.height; } });
+  });
+  ['scrollY', 'pageYOffset'].forEach(function (name) {
+    Object.defineProperty(global, name, { get: function () { return viewport.scrollY; } });
+  });
+  global.scrollX = 0;
+  global.pageXOffset = 0;
+  global.scrollTo = function (x, y) {
+    scrollWindowTo(typeof x === 'object' ? x.top : y);
+  };
+  global.scroll = global.scrollTo;
+  global.scrollBy = function (x, y) {
+    scrollWindowTo(viewport.scrollY + (typeof x === 'object' ? x.top || 0 : y));
+  };
   global.devicePixelRatio = 1;
 
   global.__snag = {
@@ -1332,6 +1414,21 @@
       } else if (key === 'Enter' && form) {
         requestSubmit(form, null);
       }
+    },
+    setLayout: function (width, height, pageHeight, encodedBoxes) {
+      viewport.width = width;
+      viewport.height = height;
+      viewport.pageHeight = pageHeight;
+      boxes = {};
+      encodedBoxes.split(';').forEach(function (entry) {
+        var fields = entry.split(',').map(Number);
+        boxes[fields[0]] = { x: fields[1], y: fields[2], width: fields[3], height: fields[4] };
+      });
+    },
+    setScroll: function (y) {
+      viewport.scrollY = y;
+      document.dispatchEvent(new Event('scroll'));
+      global.dispatchEvent(new Event('scroll'));
     },
     setUrl: function (url) {
       currentUrl = url;

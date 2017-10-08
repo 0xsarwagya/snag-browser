@@ -52,10 +52,10 @@ impl Tab {
             page: Page::blank(),
         };
         tab.settle();
+        tab.relayout(fonts, width, height);
         tab.script.ready();
         tab.script.tick();
-        tab.settle();
-        tab.relayout(fonts, width, height);
+        tab.settle_and_relayout(fonts, width, height);
         Ok(tab)
     }
 
@@ -164,8 +164,20 @@ impl Tab {
     }
 
     pub fn relayout(&mut self, fonts: &Fonts, width: f32, height: f32) {
-        let styled = self.styler.style(&self.document);
-        self.page = layout::layout(&styled, fonts, &self.images, width, height);
+        self.page = {
+            let styled = self.styler.style(&self.document);
+            layout::layout(&styled, fonts, &self.images, width, height)
+        };
+        self.script.set_layout(&self.page, width, height);
+    }
+
+    pub fn scrolled(&mut self, scroll_y: f32, fonts: &Fonts, width: f32, height: f32) {
+        self.script.set_scroll(scroll_y);
+        self.settle_and_relayout(fonts, width, height);
+    }
+
+    pub fn take_scroll_request(&self) -> Option<f32> {
+        self.script.take_scroll_request()
     }
 
     fn settle(&mut self) -> bool {

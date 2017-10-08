@@ -63,6 +63,7 @@ pub struct Browser {
     hovered: Option<String>,
     typed: Rc<RefCell<Vec<char>>>,
     mouse_was_down: bool,
+    reported_scroll_y: f32,
     generation: usize,
     should_quit: bool,
 }
@@ -88,6 +89,7 @@ impl Browser {
             hovered: None,
             typed: typed,
             mouse_was_down: false,
+            reported_scroll_y: 0.0,
             generation: 0,
             should_quit: false,
         };
@@ -99,6 +101,7 @@ impl Browser {
             browser.handle_mouse();
             browser.run_timers();
             browser.follow_script_navigation();
+            browser.sync_scroll();
             let view = browser.view();
             if painted.as_ref() != Some(&view) {
                 browser.render();
@@ -354,6 +357,24 @@ impl Browser {
         };
         if has_changed {
             self.generation += 1;
+        }
+    }
+
+    fn sync_scroll(&mut self) {
+        let requested = self.tab.as_ref().and_then(|tab| tab.take_scroll_request());
+        if let Some(target) = requested {
+            self.scroll_y = 0.0;
+            self.scroll_by(target);
+        }
+        if self.reported_scroll_y == self.scroll_y {
+            return;
+        }
+        self.reported_scroll_y = self.scroll_y;
+        let viewport_height = self.viewport_height();
+        let width = self.canvas.width as f32;
+        let scroll_y = self.scroll_y;
+        if let Some(ref mut tab) = self.tab {
+            tab.scrolled(scroll_y, &self.fonts, width, viewport_height);
         }
     }
 

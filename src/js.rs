@@ -7,6 +7,7 @@ use std::slice;
 
 use dom::{self, Node};
 use html;
+use layout::Page;
 use net::Response;
 use url::Url;
 
@@ -89,6 +90,7 @@ struct Host {
     requests: Vec<HttpRequest>,
     navigation: Option<Navigation>,
     pushed_url: Option<String>,
+    scroll_request: Option<f32>,
 }
 
 pub struct Runtime {
@@ -117,6 +119,7 @@ impl Runtime {
         runtime.define("__snagSubmit", submit);
         runtime.define("__snagRequest", request);
         runtime.define("__snagPushUrl", push_url);
+        runtime.define("__snagScrollTo", scroll_to);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
         runtime
     }
@@ -167,6 +170,30 @@ impl Runtime {
     pub fn dispatch_window_event(&self, event_type: &str) {
         let source = format!("window.dispatchEvent(new Event({}))", dom::json_string(event_type));
         self.report(self.evaluate(&source, "snag:event"));
+    }
+
+    pub fn set_layout(&self, page: &Page, viewport_width: f32, viewport_height: f32) {
+        let boxes: Vec<String> = page.content
+            .node_boxes()
+            .iter()
+            .map(|(id, &(left, top, right, bottom))| {
+                format!("{},{},{},{},{}", id, left as i32, top as i32, (right - left) as i32, (bottom - top) as i32)
+            })
+            .collect();
+        let source = format!("__snag.setLayout({}, {}, {}, {})",
+                             viewport_width as i32,
+                             viewport_height as i32,
+                             page.height as i32,
+                             dom::json_string(&boxes.join(";")));
+        self.report(self.evaluate(&source, "snag:layout"));
+    }
+
+    pub fn set_scroll(&self, scroll_y: f32) {
+        self.report(self.evaluate(&format!("__snag.setScroll({})", scroll_y as i32), "snag:scroll"));
+    }
+
+    pub fn take_scroll_request(&self) -> Option<f32> {
+        self.host.borrow_mut().scroll_request.take()
     }
 
     pub fn set_url(&self, url: &Url) {
@@ -434,6 +461,20 @@ extern "C" fn push_url(context: JSContextRef,
     }
 }
 
+extern "C" fn scroll_to(context: JSContextRef,
+                        _function: JSObjectRef,
+                        _this: JSObjectRef,
+                        count: usize,
+                        values: *const JSValueRef,
+                        _exception: *mut JSValueRef)
+                        -> JSValueRef {
+    unsafe {
+        let target = arguments(context, count, values).into_iter().next().and_then(|y| y.parse().ok());
+        host(context).borrow_mut().scroll_request = target;
+        JSValueMakeUndefined(context)
+    }
+}
+
 extern "C" fn parse_html(context: JSContextRef,
                          _function: JSObjectRef,
                          _this: JSObjectRef,
@@ -588,6 +629,18 @@ mod tests {
     fn missing_pages_are_not_ok() {
         let runtime = Runtime::new();
         assert_eq!(runtime.evaluate("new Response('', { status: 404 }).ok", "test").unwrap(), "false");
+    }
+
+    #[test]
+    fn bounding_boxes_follow_layout_and_scroll() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<p id=para>text</p>"), &Url::parse("http://example.com/").unwrap());
+        runtime.run("var id = document.getElementById('para')._id;
+                     __snag.setLayout(800, 600, 2000, id + ',10,500,300,20');
+                     __snag.setScroll(120);",
+                    "test");
+        assert_eq!(runtime.evaluate("document.getElementById('para').getBoundingClientRect().top", "test").unwrap(),
+                   "380");
     }
 
     #[test]

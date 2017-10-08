@@ -70,6 +70,21 @@ impl Layer {
         self.links.iter().rev().find(|area| area.contains(x, y)).map(|area| &area.target[..])
     }
 
+    pub fn node_boxes(&self) -> HashMap<usize, (f32, f32, f32, f32)> {
+        let mut boxes: HashMap<usize, (f32, f32, f32, f32)> = HashMap::new();
+        for area in &self.hits {
+            let edges = (area.x, area.y, area.x + area.width, area.y + area.height);
+            let merged = match boxes.get(&area.target) {
+                Some(&(left, top, right, bottom)) => {
+                    (left.min(edges.0), top.min(edges.1), right.max(edges.2), bottom.max(edges.3))
+                }
+                None => edges,
+            };
+            boxes.insert(area.target, merged);
+        }
+        boxes
+    }
+
     pub fn node_top(&self, node_id: usize) -> Option<f32> {
         self.hits
             .iter()
