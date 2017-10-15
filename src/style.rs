@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use css::{self, Color, Compound, Declaration, Selector, Specificity, Stylesheet, Unit, Value};
 use dom::{Element, Node, NodeKind};
 
@@ -242,7 +244,7 @@ impl ComputedStyle {
 }
 
 pub struct Styler {
-    sheets: Vec<(Origin, Stylesheet)>,
+    sheets: Vec<(Origin, Rc<Stylesheet>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -259,8 +261,8 @@ struct Matched<'a> {
 }
 
 impl Styler {
-    pub fn new(author_sheets: Vec<Stylesheet>) -> Styler {
-        let mut sheets = vec![(Origin::UserAgent, css::parse(USER_AGENT_CSS))];
+    pub fn new(author_sheets: Vec<Rc<Stylesheet>>) -> Styler {
+        let mut sheets = vec![(Origin::UserAgent, Rc::new(css::parse(USER_AGENT_CSS)))];
         for sheet in author_sheets {
             sheets.push((Origin::Author, sheet));
         }
@@ -769,13 +771,15 @@ fn keyword(name: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::{Display, Styler};
     use css;
     use html;
 
     fn styled_display(markup: &str, sheet: &str) -> Display {
         let document = html::parse(markup);
-        let styler = Styler::new(vec![css::parse(sheet)]);
+        let styler = Styler::new(vec![Rc::new(css::parse(sheet))]);
         let root = styler.style(&document);
         root.children[0].children[0].style.display
     }
@@ -798,7 +802,7 @@ mod tests {
     #[test]
     fn reads_unitless_line_height_from_font_shorthand() {
         let document = html::parse("<body><p>x</p></body>");
-        let styler = Styler::new(vec![css::parse("p { font: 16px/1.5 sans-serif }")]);
+        let styler = Styler::new(vec![Rc::new(css::parse("p { font: 16px/1.5 sans-serif }"))]);
         let root = styler.style(&document);
         assert_eq!(root.children[0].children[0].style.line_height, 1.5);
     }
@@ -806,7 +810,7 @@ mod tests {
     #[test]
     fn computes_floats() {
         let document = html::parse("<body><p>x</p></body>");
-        let styler = Styler::new(vec![css::parse("p { float: right }")]);
+        let styler = Styler::new(vec![Rc::new(css::parse("p { float: right }"))]);
         let root = styler.style(&document);
         assert_eq!(root.children[0].children[0].style.placement.float, super::Float::Right);
     }

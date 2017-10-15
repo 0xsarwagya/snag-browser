@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 
@@ -20,6 +22,8 @@ pub struct Tab {
     pub title: String,
     document: Node,
     styler: Styler,
+    sheet_keys: Vec<String>,
+    sheet_cache: HashMap<String, Rc<Stylesheet>>,
     images: Images,
     script: Runtime,
     navigation: Option<Request>,
@@ -39,8 +43,10 @@ impl Tab {
         let (request_sender, finished_requests) = channel();
         let mut tab = Tab {
             title: response.url.to_string(),
-            styler: Styler::new(stylesheets(&document, &response.url)),
-            images: Images::fetch_all(&document, &response.url),
+            styler: Styler::new(Vec::new()),
+            sheet_keys: Vec::new(),
+            sheet_cache: HashMap::new(),
+            images: Images::new(&response.url),
             url: response.url,
             document: document,
             script: script,
@@ -52,6 +58,7 @@ impl Tab {
             page: Page::blank(),
         };
         tab.settle();
+        tab.refresh_resources();
         tab.relayout(fonts, width, height);
         tab.script.ready();
         tab.script.tick();
@@ -200,40 +207,78 @@ impl Tab {
                     .map(|title| title.text_content().trim().to_string())
                     .unwrap_or(self.url.to_string());
                 self.document = document;
+                self.refresh_resources();
                 true
             }
             None => false,
         }
     }
+
+    fn refresh_resources(&mut self) {
+        self.images.fetch_missing(&self.document);
+        let sources = stylesheet_sources(&self.document, &self.url);
+        let keys: Vec<String> = sources.iter().map(SheetSource::key).collect();
+        if keys == self.sheet_keys {
+            return;
+        }
+        for source in sources {
+            let key = source.key();
+            if !self.sheet_cache.contains_key(&key) {
+                self.sheet_cache.insert(key, Rc::new(source.load()));
+            }
+        }
+        self.styler = Styler::new(keys.iter().map(|key| self.sheet_cache[key].clone()).collect());
+        self.sheet_keys = keys;
+    }
 }
 
-fn stylesheets(document: &Node, base: &Url) -> Vec<Stylesheet> {
-    let mut sheets = Vec::new();
-    collect_stylesheets(document, base, &mut sheets);
-    sheets
+enum SheetSource {
+    Embedded(String),
+    Linked(Url),
 }
 
-fn collect_stylesheets(node: &Node, base: &Url, sheets: &mut Vec<Stylesheet>) {
+impl SheetSource {
+    fn key(&self) -> String {
+        match *self {
+            SheetSource::Embedded(ref text) => format!("style:{}", text),
+            SheetSource::Linked(ref url) => url.to_string(),
+        }
+    }
+
+    fn load(&self) -> Stylesheet {
+        match *self {
+            SheetSource::Embedded(ref text) => css::parse(text),
+            SheetSource::Linked(ref url) => {
+                net::fetch(url).map(|response| css::parse(&response.text())).unwrap_or(Stylesheet::default())
+            }
+        }
+    }
+}
+
+fn stylesheet_sources(document: &Node, base: &Url) -> Vec<SheetSource> {
+    let mut sources = Vec::new();
+    collect_stylesheet_sources(document, base, &mut sources);
+    sources
+}
+
+fn collect_stylesheet_sources(node: &Node, base: &Url, sources: &mut Vec<SheetSource>) {
     if let NodeKind::Element(ref element) = node.kind {
         match &element.tag[..] {
-            "style" => sheets.push(css::parse(&node.text_content())),
+            "style" => sources.push(SheetSource::Embedded(node.text_content())),
             "link" => {
                 let is_stylesheet = element.attributes
                     .get("rel")
                     .map_or(false, |rel| rel.to_lowercase().contains("stylesheet"));
-                let href = element.attributes.get("href");
-                if let (true, Some(href)) = (is_stylesheet, href) {
-                    let fetched = base.join(href).and_then(|url| net::fetch(&url));
-                    if let Ok(response) = fetched {
-                        sheets.push(css::parse(&response.text()));
-                    }
+                let url = element.attributes.get("href").and_then(|href| base.join(href).ok());
+                if let (true, Some(url)) = (is_stylesheet, url) {
+                    sources.push(SheetSource::Linked(url));
                 }
             }
             _ => {}
         }
     }
     for child in &node.children {
-        collect_stylesheets(child, base, sheets);
+        collect_stylesheet_sources(child, base, sources);
     }
 }
 

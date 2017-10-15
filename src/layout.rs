@@ -1247,7 +1247,7 @@ mod tests {
         let document = html::parse("<body data-snag-id=1><p data-snag-id=2>click <b data-snag-id=3>here</b></p></body>");
         let base = Url::parse("http://example.com/").unwrap();
         let styled = Styler::new(Vec::new()).style(&document);
-        let page = super::layout(&styled, &Fonts::new(), &Images::fetch_all(&document, &base), 400.0, 300.0);
+        let page = super::layout(&styled, &Fonts::new(), &Images::new(&base), 400.0, 300.0);
         let bold = page.content.hits.iter().find(|area| area.target == 3).unwrap();
         assert_eq!(page.content.node_at(bold.x + 1.0, bold.y + 1.0), Some(3));
     }

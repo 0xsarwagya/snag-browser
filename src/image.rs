@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::raw::c_void;
 use std::ptr;
 use std::rc::Rc;
@@ -86,28 +86,42 @@ impl Drop for Image {
 pub struct Images {
     base: Url,
     loaded: HashMap<String, Rc<Image>>,
+    attempted: HashSet<String>,
 }
 
 impl Images {
-    pub fn fetch_all(document: &Node, base: &Url) -> Images {
+    pub fn new(base: &Url) -> Images {
+        Images {
+            base: base.clone(),
+            loaded: HashMap::new(),
+            attempted: HashSet::new(),
+        }
+    }
+
+    pub fn fetch_missing(&mut self, document: &Node) -> bool {
         let mut sources = Vec::new();
-        collect_sources(document, base, &mut sources);
-        sources.truncate(MAX_IMAGES);
-        let downloads: Vec<_> = sources.into_iter()
+        collect_sources(document, &self.base, &mut sources);
+        let remaining = MAX_IMAGES.saturating_sub(self.attempted.len());
+        let missing: Vec<Url> = sources.into_iter()
+            .filter(|url| !self.attempted.contains(&url.to_string()))
+            .take(remaining)
+            .collect();
+        for url in &missing {
+            self.attempted.insert(url.to_string());
+        }
+        let downloads: Vec<_> = missing.into_iter()
             .map(|url| thread::spawn(move || net::fetch(&url).ok().map(|response| (url.to_string(), response.body))))
             .collect();
-        let mut loaded = HashMap::new();
+        let mut has_loaded = false;
         for download in downloads {
             if let Ok(Some((key, bytes))) = download.join() {
                 if let Some(image) = Image::decode(&bytes) {
-                    loaded.insert(key, Rc::new(image));
+                    self.loaded.insert(key, Rc::new(image));
+                    has_loaded = true;
                 }
             }
         }
-        Images {
-            base: base.clone(),
-            loaded: loaded,
-        }
+        has_loaded
     }
 
     pub fn get(&self, source: &str) -> Option<Rc<Image>> {
