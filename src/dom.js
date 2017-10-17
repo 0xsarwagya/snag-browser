@@ -1045,7 +1045,13 @@
       return this.children[0] || null;
     },
     get head() {
-      return this.querySelector('head');
+      var head = this.querySelector('head');
+      var root = this.documentElement;
+      if (!head && root) {
+        head = this.createElement('head');
+        root.insertBefore(head, root.firstChild);
+      }
+      return head;
     },
     get body() {
       return this.querySelector('body');
