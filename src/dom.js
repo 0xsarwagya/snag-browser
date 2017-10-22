@@ -1035,7 +1035,7 @@
     go: function () {}
   };
 
-  var document = register(Object.create(extend(NodePrototype, {
+  var DocumentPrototype = extend(NodePrototype, {
     nodeType: 9,
     nodeName: '#document',
     readyState: 'loading',
@@ -1101,8 +1101,64 @@
     },
     getElementById: function (id) {
       return this.querySelector('#' + id);
+    },
+    implementation: {
+      createHTMLDocument: function (title) {
+        return createBlankDocument(title);
+      },
+      hasFeature: function () {
+        return true;
+      }
     }
-  })));
+  });
+
+  function createBlankDocument(title) {
+    var blank = register(Object.create(DocumentPrototype));
+    var root = blank.createElement('html');
+    root.appendChild(blank.createElement('head'));
+    root.appendChild(blank.createElement('body'));
+    blank.appendChild(root);
+    if (title !== undefined) {
+      var titleElement = blank.createElement('title');
+      titleElement.textContent = String(title);
+      blank.head.appendChild(titleElement);
+    }
+    blank.readyState = 'complete';
+    return blank;
+  }
+
+  function DOMParser() {}
+
+  DOMParser.prototype.parseFromString = function (markup) {
+    var parsed = createBlankDocument();
+    var root = parsed.documentElement;
+    parseFragment(markup).forEach(function (node) {
+      var tag = node.localName;
+      if (tag === 'html') {
+        parsed.replaceChild(node, root);
+        root = node;
+      } else if (tag === 'head' || tag === 'body') {
+        root.replaceChild(node, parsed[tag]);
+      } else if (tag === 'title' || tag === 'meta' || tag === 'link' || tag === 'style') {
+        parsed.head.appendChild(node);
+      } else {
+        parsed.body.appendChild(node);
+      }
+    });
+    return parsed;
+  };
+
+  function domType(name, prototype) {
+    var constructor = function () {
+      throw new TypeError('Illegal constructor');
+    };
+    constructor.prototype = prototype;
+    Object.defineProperty(prototype, 'constructor', { value: constructor, configurable: true, writable: true });
+    global[name] = constructor;
+    return constructor;
+  }
+
+  var document = register(Object.create(DocumentPrototype));
 
   var pendingRequests = {};
   var nextRequestId = 1;
@@ -1318,10 +1374,21 @@
   global.CustomEvent = Event;
   global.MouseEvent = Event;
   global.KeyboardEvent = Event;
-  global.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 };
-  global.HTMLElement = function HTMLElement() {};
-  global.HTMLElement.prototype = ElementPrototype;
-  global.Element = global.HTMLElement;
+  global.DOMParser = DOMParser;
+  domType('EventTarget', NodePrototype);
+  var NodeType = domType('Node', NodePrototype);
+  NodeType.ELEMENT_NODE = 1;
+  NodeType.TEXT_NODE = 3;
+  NodeType.COMMENT_NODE = 8;
+  NodeType.DOCUMENT_NODE = 9;
+  NodeType.DOCUMENT_FRAGMENT_NODE = 11;
+  domType('Element', ElementPrototype);
+  domType('HTMLElement', ElementPrototype);
+  domType('Text', TextPrototype);
+  domType('CharacterData', TextPrototype);
+  domType('DocumentFragment', FragmentPrototype);
+  domType('Document', DocumentPrototype);
+  domType('HTMLDocument', DocumentPrototype);
   global.console = {
     log: __snagLog,
     info: __snagLog,

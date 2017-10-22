@@ -644,6 +644,16 @@ mod tests {
     }
 
     #[test]
+    fn blank_documents_parse_markup_apart_from_the_page() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<html><body><p>page</p></body></html>"), &Url::parse("http://example.com/").unwrap());
+        let source = "var blank = document.implementation.createHTMLDocument('');
+                      blank.body.innerHTML = '<b>parsed</b>';
+                      blank.body.firstChild instanceof Element && document.body.textContent === 'page'";
+        assert_eq!(runtime.evaluate(source, "test").unwrap(), "true");
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }
