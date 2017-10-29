@@ -12,6 +12,7 @@ use net::Response;
 use url::Url;
 
 const PRELUDE: &'static str = include_str!("dom.js");
+const WEB_APIS: &'static str = include_str!("web.js");
 const SCRIPT_TIME_LIMIT_SECONDS: f64 = 5.0;
 
 type JSContextRef = *const c_void;
@@ -121,6 +122,7 @@ impl Runtime {
         runtime.define("__snagPushUrl", push_url);
         runtime.define("__snagScrollTo", scroll_to);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
+        runtime.report(runtime.evaluate(WEB_APIS, "snag:web"));
         runtime
     }
 
@@ -651,6 +653,19 @@ mod tests {
                       blank.body.innerHTML = '<b>parsed</b>';
                       blank.body.firstChild instanceof Element && document.body.textContent === 'page'";
         assert_eq!(runtime.evaluate(source, "test").unwrap(), "true");
+    }
+
+    #[test]
+    fn resolves_relative_urls() {
+        let runtime = Runtime::new();
+        let source = "new URL('../b?q=1', 'http://example.com/docs/a/page').searchParams.get('q')";
+        assert_eq!(runtime.evaluate(source, "test").unwrap(), "1");
+    }
+
+    #[test]
+    fn round_trips_base64() {
+        let runtime = Runtime::new();
+        assert_eq!(runtime.evaluate("atob(btoa('snag 2017'))", "test").unwrap(), "snag 2017");
     }
 
     #[test]
