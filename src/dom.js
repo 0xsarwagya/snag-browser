@@ -108,6 +108,14 @@
     return siblings[siblings.indexOf(node) + step] || null;
   }
 
+  function elementSibling(node, step) {
+    var next = sibling(node, step);
+    while (next && next.nodeType !== 1) {
+      next = sibling(next, step);
+    }
+    return next;
+  }
+
   function escapeText(text) {
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
@@ -190,13 +198,35 @@
     return found;
   }
 
+  function splitTopLevel(text, separator) {
+    var parts = [];
+    var depth = 0;
+    var current = '';
+    for (var index = 0; index < text.length; index++) {
+      var character = text.charAt(index);
+      depth += character === '(' || character === '[' ? 1 : character === ')' || character === ']' ? -1 : 0;
+      if (character === separator && depth === 0) {
+        parts.push(current);
+        current = '';
+      } else {
+        current += character;
+      }
+    }
+    parts.push(current);
+    return parts;
+  }
+
   function parseSelector(selector) {
-    return selector.split(',').map(function (part) {
+    return splitTopLevel(selector, ',').map(function (part) {
       var steps = [];
       var combinator = ' ';
-      part.trim().replace(/>/g, ' > ').split(/\s+/).forEach(function (token) {
-        if (token === '>') {
-          combinator = '>';
+      var spaced = part.trim().replace(/\s*([>+~])\s*(?![^\[(]*[\])])/g, ' $1 ');
+      splitTopLevel(spaced, ' ').forEach(function (token) {
+        if (!token) {
+          return;
+        }
+        if (token === '>' || token === '+' || token === '~') {
+          combinator = token;
           return;
         }
         steps.push({ combinator: combinator, compound: parseCompound(token) });
@@ -207,14 +237,14 @@
   }
 
   function parseCompound(token) {
-    var compound = { tag: null, ids: [], classes: [], attributes: [], unsupported: false };
-    var pattern = /([#.]?)([\w-]+|\*)|\[([\w-]+)(?:="?([^"\]]*)"?)?\]|(:.*)/g;
+    var compound = { tag: null, ids: [], classes: [], attributes: [], pseudos: [] };
+    var pattern = /([#.]?)([\w-]+|\*)|\[([\w-]+)(?:([~|^$*]?=)["']?([^"'\]]*)["']?)?\]|:([\w-]+)(?:\(([^)]*)\))?/g;
     var match;
     while ((match = pattern.exec(token))) {
-      if (match[5]) {
-        compound.unsupported = true;
+      if (match[6]) {
+        compound.pseudos.push({ name: match[6].toLowerCase(), argument: match[7] });
       } else if (match[3]) {
-        compound.attributes.push({ name: match[3], value: match[4] });
+        compound.attributes.push({ name: match[3], operator: match[4], value: match[5] });
       } else if (match[1] === '#') {
         compound.ids.push(match[2]);
       } else if (match[1] === '.') {
@@ -226,8 +256,61 @@
     return compound;
   }
 
+  var ATTRIBUTE_OPERATORS = {
+    '=': function (actual, expected) { return actual === expected; },
+    '~=': function (actual, expected) { return actual.split(/\s+/).indexOf(expected) >= 0; },
+    '|=': function (actual, expected) { return actual === expected || actual.indexOf(expected + '-') === 0; },
+    '^=': function (actual, expected) { return expected !== '' && actual.indexOf(expected) === 0; },
+    '$=': function (actual, expected) { return expected !== '' && actual.slice(-expected.length) === expected; },
+    '*=': function (actual, expected) { return expected !== '' && actual.indexOf(expected) >= 0; }
+  };
+
+  function elementSiblings(element) {
+    return element.parentNode ? element.parentNode.childNodes.filter(function (node) { return node.nodeType === 1; }) : [element];
+  }
+
+  function matchesNth(position, formula) {
+    var text = String(formula).replace(/\s+/g, '').toLowerCase();
+    if (text === 'odd') {
+      return position % 2 === 1;
+    }
+    if (text === 'even') {
+      return position % 2 === 0;
+    }
+    var parts = /^([+-]?\d*)n([+-]\d+)?$/.exec(text);
+    if (!parts) {
+      return position === Number(text);
+    }
+    var step = parts[1] === '' || parts[1] === '+' ? 1 : parts[1] === '-' ? -1 : Number(parts[1]);
+    var offset = Number(parts[2] || 0);
+    return step === 0 ? position === offset : (position - offset) / step >= 0 && (position - offset) % step === 0;
+  }
+
+  var PSEUDO_CLASSES = {
+    'first-child': function (element) { return elementSiblings(element)[0] === element; },
+    'last-child': function (element) {
+      var siblings = elementSiblings(element);
+      return siblings[siblings.length - 1] === element;
+    },
+    'only-child': function (element) { return elementSiblings(element).length === 1; },
+    'nth-child': function (element, argument) {
+      return matchesNth(elementSiblings(element).indexOf(element) + 1, argument);
+    },
+    'not': function (element, argument) { return !matchesSelector(element, argument); },
+    'checked': function (element) { return element.hasAttribute('checked') || element.hasAttribute('selected'); },
+    'disabled': function (element) { return element.hasAttribute('disabled'); },
+    'enabled': function (element) { return !element.hasAttribute('disabled'); },
+    'empty': function (element) { return element.childNodes.length === 0; },
+    'root': function (element) { return element === document.documentElement; },
+    'focus': function (element) { return element === focusedElement; },
+    'link': function (element) { return element.localName === 'a' && element.hasAttribute('href'); },
+    'visited': function () { return false; },
+    'hover': function () { return false; },
+    'active': function () { return false; }
+  };
+
   function matchesCompound(element, compound) {
-    if (compound.unsupported || (compound.tag && element.localName !== compound.tag)) {
+    if (compound.tag && element.localName !== compound.tag) {
       return false;
     }
     var classes = element.className.split(/\s+/);
@@ -235,7 +318,11 @@
       compound.classes.every(function (name) { return classes.indexOf(name) >= 0; }) &&
       compound.attributes.every(function (attribute) {
         var value = element.getAttribute(attribute.name);
-        return value !== null && (attribute.value === undefined || value === attribute.value);
+        return value !== null && (!attribute.operator || ATTRIBUTE_OPERATORS[attribute.operator](value, attribute.value));
+      }) &&
+      compound.pseudos.every(function (pseudo) {
+        var test = PSEUDO_CLASSES[pseudo.name];
+        return test ? test(element, pseudo.argument) : false;
       });
   }
 
@@ -246,8 +333,20 @@
     if (index === 0) {
       return true;
     }
-    if (steps[index].combinator === '>') {
+    var combinator = steps[index].combinator;
+    if (combinator === '>') {
       return matchesSteps(element.parentNode, steps, index - 1);
+    }
+    if (combinator === '+') {
+      return matchesSteps(element.previousSibling, steps, index - 1);
+    }
+    if (combinator === '~') {
+      for (var before = element.previousElementSibling; before; before = before.previousElementSibling) {
+        if (matchesSteps(before, steps, index - 1)) {
+          return true;
+        }
+      }
+      return false;
     }
     for (var ancestor = element.parentNode; ancestor; ancestor = ancestor.parentNode) {
       if (matchesSteps(ancestor, steps, index - 1)) {
@@ -597,6 +696,22 @@
     },
     get previousSibling() {
       return sibling(this, -1);
+    },
+    get nextElementSibling() {
+      return elementSibling(this, 1);
+    },
+    get previousElementSibling() {
+      return elementSibling(this, -1);
+    },
+    get firstElementChild() {
+      return this.children[0] || null;
+    },
+    get lastElementChild() {
+      var children = this.children;
+      return children[children.length - 1] || null;
+    },
+    get childElementCount() {
+      return this.children.length;
     },
     get parentElement() {
       return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;

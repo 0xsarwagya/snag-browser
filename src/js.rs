@@ -669,6 +669,25 @@ mod tests {
     }
 
     #[test]
+    fn matches_pseudo_classes_and_attribute_operators() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<ul><li>a</li><li class=x data-kind=nav-top>b</li><li>c</li></ul>"),
+                     &Url::parse("http://example.com/").unwrap());
+        let source = "[document.querySelector('li:nth-child(2)[data-kind^=nav]').className,
+                       document.querySelectorAll('li:not(.x)').length,
+                       document.querySelector('li:last-child').textContent].join()";
+        assert_eq!(runtime.evaluate(source, "test").unwrap(), "x,2,c");
+    }
+
+    #[test]
+    fn matches_general_sibling_combinators() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<div><h2>t</h2><p>a</p><p class=late>b</p></div>"),
+                     &Url::parse("http://example.com/").unwrap());
+        assert_eq!(runtime.evaluate("document.querySelectorAll('h2 ~ p').length", "test").unwrap(), "2");
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }
