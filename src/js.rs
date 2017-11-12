@@ -688,6 +688,24 @@ mod tests {
     }
 
     #[test]
+    fn dataset_reads_and_writes_data_attributes() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<div id=card data-user-id=7></div>"), &Url::parse("http://example.com/").unwrap());
+        runtime.run("var card = document.getElementById('card'); card.dataset.isOpen = 'yes'", "test");
+        assert_eq!(runtime.evaluate("card.dataset.userId + card.getAttribute('data-is-open')", "test").unwrap(),
+                   "7yes");
+    }
+
+    #[test]
+    fn reading_styles_leaves_the_page_clean() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<p id=para style='color: red'>x</p>"), &Url::parse("http://example.com/").unwrap());
+        runtime.take_changes();
+        runtime.run("document.getElementById('para').style.color", "test");
+        assert!(runtime.take_changes().is_none());
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }

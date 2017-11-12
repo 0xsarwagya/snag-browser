@@ -404,6 +404,49 @@
     }
   };
 
+  function watchStyle(style) {
+    return new Proxy(style, {
+      get: function (target, name) {
+        var value = target[name];
+        return value === undefined && typeof name === 'string' ? '' : value;
+      },
+      set: function (target, name, value) {
+        target[name] = value;
+        markDirty();
+        return true;
+      },
+      deleteProperty: function (target, name) {
+        delete target[name];
+        markDirty();
+        return true;
+      }
+    });
+  }
+
+  function dataAttributeName(name) {
+    return 'data-' + toKebabCase(String(name));
+  }
+
+  function createDataset(element) {
+    return new Proxy({}, {
+      get: function (_, name) {
+        var value = typeof name === 'string' ? element.getAttribute(dataAttributeName(name)) : null;
+        return value === null ? undefined : value;
+      },
+      set: function (_, name, value) {
+        element.setAttribute(dataAttributeName(name), value);
+        return true;
+      },
+      has: function (_, name) {
+        return element.hasAttribute(dataAttributeName(name));
+      },
+      deleteProperty: function (_, name) {
+        element.removeAttribute(dataAttributeName(name));
+        return true;
+      }
+    });
+  }
+
   function ClassList(element) {
     this._element = element;
   }
@@ -878,11 +921,13 @@
       return new ClassList(this);
     },
     get style() {
-      markDirty();
       if (!this._style) {
-        this._style = new Style(this._attributes.style);
+        this._style = watchStyle(new Style(this._attributes.style));
       }
       return this._style;
+    },
+    get dataset() {
+      return createDataset(this);
     },
     get checked() {
       return this.hasAttribute('checked');
