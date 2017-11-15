@@ -706,6 +706,13 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_siblings_skip_whitespace() {
+        let runtime = Runtime::new();
+        runtime.load(&html::parse("<div><h2>t</h2>\n<p>a</p></div>"), &Url::parse("http://example.com/").unwrap());
+        assert_eq!(runtime.evaluate("document.querySelectorAll('h2 + p').length", "test").unwrap(), "1");
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }

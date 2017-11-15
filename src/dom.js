@@ -338,7 +338,7 @@
       return matchesSteps(element.parentNode, steps, index - 1);
     }
     if (combinator === '+') {
-      return matchesSteps(element.previousSibling, steps, index - 1);
+      return matchesSteps(element.previousElementSibling, steps, index - 1);
     }
     if (combinator === '~') {
       for (var before = element.previousElementSibling; before; before = before.previousElementSibling) {
