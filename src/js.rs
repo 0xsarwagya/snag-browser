@@ -713,6 +713,12 @@ mod tests {
     }
 
     #[test]
+    fn urls_without_a_query_have_no_question_mark() {
+        let runtime = Runtime::new();
+        assert_eq!(runtime.evaluate("new URL('http://example.com/a').href", "test").unwrap(), "http://example.com/a");
+    }
+
+    #[test]
     fn reports_exceptions() {
         assert!(Runtime::new().evaluate("missing()", "test").is_err());
     }

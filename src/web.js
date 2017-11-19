@@ -111,7 +111,8 @@
       return this.protocol + '//' + this.host;
     },
     get search() {
-      return '?' + this.searchParams.toString();
+      var query = this.searchParams.toString();
+      return query ? '?' + query : '';
     },
     set search(text) {
       this.searchParams = new URLSearchParams(String(text));
