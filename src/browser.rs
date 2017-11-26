@@ -183,7 +183,7 @@ impl Browser {
             if let Some(current) = self.current_url() {
                 self.forward.push(current);
             }
-            self.load(url);
+            self.revisit(url);
         }
     }
 
@@ -192,6 +192,31 @@ impl Browser {
             if let Some(current) = self.current_url() {
                 self.history.push(current);
             }
+            self.revisit(url);
+        }
+    }
+
+    fn traverse(&mut self, step: i32) {
+        for _ in 0..step.abs() {
+            if step < 0 {
+                self.back();
+            } else {
+                self.go_forward();
+            }
+        }
+    }
+
+    fn revisit(&mut self, url: Url) {
+        let viewport_height = self.viewport_height();
+        let width = self.canvas.width as f32;
+        let is_popped = match self.tab {
+            Some(ref mut tab) => tab.pop_state(&url, &self.fonts, width, viewport_height),
+            None => false,
+        };
+        let is_same_document = self.current_url().map_or(false, |current| current.is_same_document(&url));
+        if is_popped || (is_same_document && url.fragment.is_some()) {
+            self.go_to_fragment(url);
+        } else {
             self.load(url);
         }
     }
@@ -382,6 +407,16 @@ impl Browser {
         let navigation = self.tab.as_mut().and_then(|tab| tab.take_navigation());
         if let Some(request) = navigation {
             self.navigate_to(request);
+            return;
+        }
+        let left_entry = self.tab.as_mut().and_then(|tab| tab.take_left_entry());
+        if let Some(url) = left_entry {
+            self.history.push(url);
+            self.forward.clear();
+        }
+        let traversal = self.tab.as_mut().and_then(|tab| tab.take_traversal());
+        if let Some(step) = traversal {
+            self.traverse(step);
             return;
         }
         let tab_address = self.tab.as_ref().map(|tab| tab.url.to_string());

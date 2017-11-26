@@ -80,6 +80,11 @@ pub struct HttpRequest {
     pub body: String,
 }
 
+pub struct HistoryEntry {
+    pub url: String,
+    pub is_replacement: bool,
+}
+
 pub struct Navigation {
     pub url: String,
     pub post_body: Option<String>,
@@ -90,7 +95,8 @@ struct Host {
     scripts: Vec<QueuedScript>,
     requests: Vec<HttpRequest>,
     navigation: Option<Navigation>,
-    pushed_url: Option<String>,
+    history_entry: Option<HistoryEntry>,
+    traversal: Option<i32>,
     scroll_request: Option<f32>,
 }
 
@@ -120,6 +126,7 @@ impl Runtime {
         runtime.define("__snagSubmit", submit);
         runtime.define("__snagRequest", request);
         runtime.define("__snagPushUrl", push_url);
+        runtime.define("__snagTraverse", traverse);
         runtime.define("__snagScrollTo", scroll_to);
         runtime.report(runtime.evaluate(PRELUDE, "snag:prelude"));
         runtime.report(runtime.evaluate(WEB_APIS, "snag:web"));
@@ -165,8 +172,21 @@ impl Runtime {
         self.host.borrow_mut().navigation.take()
     }
 
-    pub fn take_pushed_url(&self) -> Option<String> {
-        self.host.borrow_mut().pushed_url.take()
+    pub fn take_history_entry(&self) -> Option<HistoryEntry> {
+        self.host.borrow_mut().history_entry.take()
+    }
+
+    pub fn take_traversal(&self) -> Option<i32> {
+        self.host.borrow_mut().traversal.take()
+    }
+
+    pub fn remember_state(&self, url: &Url) {
+        let source = format!("__snag.rememberState({})", dom::json_string(&url.to_string()));
+        self.report(self.evaluate(&source, "snag:history"));
+    }
+
+    pub fn pop_state(&self, url: &Url) {
+        self.report(self.evaluate(&format!("__snag.popState({})", dom::json_string(&url.to_string())), "snag:history"));
     }
 
     pub fn dispatch_window_event(&self, event_type: &str) {
@@ -458,7 +478,26 @@ extern "C" fn push_url(context: JSContextRef,
                        _exception: *mut JSValueRef)
                        -> JSValueRef {
     unsafe {
-        host(context).borrow_mut().pushed_url = arguments(context, count, values).into_iter().next();
+        let mut fields = arguments(context, count, values).into_iter();
+        let url = fields.next().unwrap_or(String::new());
+        host(context).borrow_mut().history_entry = Some(HistoryEntry {
+            url: url,
+            is_replacement: fields.next().map_or(false, |kind| kind == "replace"),
+        });
+        JSValueMakeUndefined(context)
+    }
+}
+
+extern "C" fn traverse(context: JSContextRef,
+                       _function: JSObjectRef,
+                       _this: JSObjectRef,
+                       count: usize,
+                       values: *const JSValueRef,
+                       _exception: *mut JSValueRef)
+                       -> JSValueRef {
+    unsafe {
+        let step = arguments(context, count, values).into_iter().next().and_then(|step| step.parse().ok());
+        host(context).borrow_mut().traversal = step;
         JSValueMakeUndefined(context)
     }
 }
@@ -716,6 +755,21 @@ mod tests {
     fn urls_without_a_query_have_no_question_mark() {
         let runtime = Runtime::new();
         assert_eq!(runtime.evaluate("new URL('http://example.com/a').href", "test").unwrap(), "http://example.com/a");
+    }
+
+    #[test]
+    fn pop_state_restores_the_pushed_state() {
+        let runtime = Runtime::new();
+        let url = Url::parse("http://example.com/").unwrap();
+        runtime.load(&html::parse("<p>x</p>"), &url);
+        runtime.run("history.pushState({ page: 2 }, '', '/two');
+                     window.addEventListener('popstate', function (event) { window.popped = event.state.page; });",
+                    "test");
+        let pushed = Url::parse("http://example.com/two").unwrap();
+        runtime.remember_state(&pushed);
+        runtime.run("history.state = null", "test");
+        runtime.pop_state(&pushed);
+        assert_eq!(runtime.evaluate("window.popped + location.pathname", "test").unwrap(), "2/two");
     }
 
     #[test]

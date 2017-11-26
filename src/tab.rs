@@ -8,7 +8,7 @@ use dom::{Node, NodeKind};
 use font::Fonts;
 use html;
 use image::Images;
-use js::{HttpRequest, Navigation, QueuedScript, Runtime};
+use js::{HistoryEntry, HttpRequest, Navigation, QueuedScript, Runtime};
 use layout::{self, Page};
 use net::{self, Request, Response};
 use style::Styler;
@@ -27,6 +27,9 @@ pub struct Tab {
     images: Images,
     script: Runtime,
     navigation: Option<Request>,
+    session_urls: Vec<Url>,
+    left_entry: Option<Url>,
+    traversal: Option<i32>,
     finished_requests: Receiver<(usize, Result<Response, String>)>,
     request_sender: Sender<(usize, Result<Response, String>)>,
     pending_requests: usize,
@@ -47,10 +50,13 @@ impl Tab {
             sheet_keys: Vec::new(),
             sheet_cache: HashMap::new(),
             images: Images::new(&response.url),
-            url: response.url,
+            url: response.url.clone(),
             document: document,
             script: script,
             navigation: None,
+            session_urls: vec![response.url.clone()],
+            left_entry: None,
+            traversal: None,
             finished_requests: finished_requests,
             request_sender: request_sender,
             pending_requests: 0,
@@ -112,6 +118,38 @@ impl Tab {
 
     pub fn take_navigation(&mut self) -> Option<Request> {
         self.navigation.take()
+    }
+
+    fn record_history_entry(&mut self, entry: HistoryEntry) {
+        let url = match self.url.join(&entry.url) {
+            Ok(url) => url,
+            Err(_) => return,
+        };
+        if !entry.is_replacement {
+            self.left_entry = Some(self.url.clone());
+        }
+        self.script.set_url(&url);
+        self.script.remember_state(&url);
+        self.session_urls.push(url.clone());
+        self.url = url;
+    }
+
+    pub fn take_left_entry(&mut self) -> Option<Url> {
+        self.left_entry.take()
+    }
+
+    pub fn take_traversal(&mut self) -> Option<i32> {
+        self.traversal.take()
+    }
+
+    pub fn pop_state(&mut self, url: &Url, fonts: &Fonts, width: f32, height: f32) -> bool {
+        if !self.session_urls.contains(url) {
+            return false;
+        }
+        self.script.pop_state(url);
+        self.url = url.clone();
+        self.settle_and_relayout(fonts, width, height);
+        true
     }
 
     fn navigation_request(&self, navigation: Navigation) -> Option<Request> {
@@ -195,11 +233,11 @@ impl Tab {
         if let Some(navigation) = self.script.take_navigation() {
             self.navigation = self.navigation_request(navigation);
         }
-        if let Some(pushed) = self.script.take_pushed_url() {
-            if let Ok(url) = self.url.join(&pushed) {
-                self.script.set_url(&url);
-                self.url = url;
-            }
+        if let Some(entry) = self.script.take_history_entry() {
+            self.record_history_entry(entry);
+        }
+        if let Some(step) = self.script.take_traversal() {
+            self.traversal = Some(step);
         }
         match self.script.take_changes() {
             Some(document) => {

@@ -1178,21 +1178,36 @@
     }
   };
 
+  var historyStates = {};
+
+  function recordHistoryEntry(state, url, isReplacement) {
+    history.state = state === undefined ? null : state;
+    var target = url === undefined || url === null ? currentUrl : String(url);
+    __snagPushUrl(target, isReplacement ? 'replace' : 'push');
+  }
+
   var history = {
     length: 1,
     state: null,
     pushState: function (state, title, url) {
-      this.state = state;
-      if (url !== undefined && url !== null) {
-        __snagPushUrl(String(url));
-      }
+      recordHistoryEntry(state, url, false);
     },
     replaceState: function (state, title, url) {
-      this.pushState(state, title, url);
+      recordHistoryEntry(state, url, true);
     },
-    back: function () {},
-    forward: function () {},
-    go: function () {}
+    back: function () {
+      __snagTraverse('-1');
+    },
+    forward: function () {
+      __snagTraverse('1');
+    },
+    go: function (step) {
+      if (step) {
+        __snagTraverse(String(step));
+      } else {
+        location.reload();
+      }
+    }
   };
 
   var DocumentPrototype = extend(NodePrototype, {
@@ -1662,6 +1677,16 @@
       viewport.scrollY = y;
       document.dispatchEvent(new Event('scroll'));
       global.dispatchEvent(new Event('scroll'));
+    },
+    rememberState: function (url) {
+      historyStates[url] = history.state;
+    },
+    popState: function (url) {
+      __snag.setUrl(url);
+      history.state = historyStates.hasOwnProperty(url) ? historyStates[url] : null;
+      var event = new Event('popstate');
+      event.state = history.state;
+      global.dispatchEvent(event);
     },
     setUrl: function (url) {
       currentUrl = url;
