@@ -1538,7 +1538,7 @@
     navigate(url);
     return null;
   };
-  global.navigator = { userAgent: 'snag/0.3', language: 'en-US', languages: ['en-US'], platform: 'MacIntel' };
+  global.navigator = { userAgent: 'snag/0.4', language: 'en-US', languages: ['en-US'], platform: 'MacIntel' };
   global.localStorage = storage;
   global.sessionStorage = Object.create(storage);
   global.Event = Event;

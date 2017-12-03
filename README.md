@@ -25,6 +25,8 @@ Render a page to an image without opening a window:
 | Key | Action |
 | --- | --- |
 | Click a link | Follow it |
+| Click a text field | Type into it; Enter submits its form, Esc leaves it |
+| Click a checkbox, radio button or its label | Toggle it |
 | Click the address bar or Cmd+L | Type an address or a search |
 | Enter | Go |
 | Backspace or Cmd+Left | Back |
@@ -45,10 +47,20 @@ Render a page to an image without opening a window:
 - Flexbox rows and columns with wrap, grow, gap, `justify-content` and
   `align-items`; `inline-block`
 - Images in any format ImageIO reads, sized by attributes, CSS and `max-width`
-- JavaScript: inline and external scripts, a DOM with selectors, events that
-  bubble, `innerHTML`, `classList`, `style`, timers and `requestAnimationFrame`
+- JavaScript in JavaScriptCore:
+  - inline, external and later-added scripts, with a 5 second limit per run
+  - a DOM with constructors, CSS3 selectors, `dataset`, `classList`, `style`,
+    `innerHTML`, events that bubble, layout boxes and scrolling
+  - `fetch` and `XMLHttpRequest` on background threads
+  - `location`, `history.pushState` and `popstate`, sharing the Back and
+    Forward buttons with ordinary links
+  - `URL`, `atob`/`btoa`, `TextEncoder`, `performance`, observers and
+    `DOMParser`
+- Forms: typing, checkboxes and radios, submission by GET or POST
+- `#fragment` links scroll in place; stylesheets and images added by scripts
+  are loaded and applied
 
 ## What does not
 
-Grid, transforms, web fonts, `XMLHttpRequest` and `fetch`, scripts added after
-load, and form submission. A script stuck in a loop freezes the window.
+Grid, transforms, web fonts, `<canvas>`, `<details>`, cookies and storage that
+outlive the tab, and `:hover`.
